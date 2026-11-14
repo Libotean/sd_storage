@@ -1,28 +1,87 @@
 package ro.ubm.sd.client;
 
+import ro.ubm.sd.common.Protocol;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.Socket;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+
 public class Client {
     public static void main(String[] args) {
-        String coordinator = null;
-
-        for (int i = 0; i< args.length; i++){
-            if (args[i].equals("--coordinator") && i + 1 < args.length){
-                coordinator = args[++i];
-            } else {
-                usage("argument necunoscut sau fara valoare: " + args[i]);
+        if (args.length == 0) usage("lipseste comanda");
+        try {
+            switch (args[0]) {
+                case "put" -> {
+                    if (args.length != 3) usage("put <host:port> <fisier>");
+                    put(args[1], Path.of(args[2]));
+                }
+                case "get" -> {
+                    if (args.length != 4) usage("get <host:port> <nume> <director destinatie>");
+                    get(args[1], args[2], Path.of(args[3]));
+                }
+                default -> usage("comanda necunoscuta: " + args[0]);
             }
+        } catch (IOException | RuntimeException e) {
+            System.err.println("Eroare: " + e);
+            System.exit(1);
         }
+    }
 
-        if (coordinator == null || !coordinator.contains(":")){
-            usage("lipseste --coordinator in forma adresa:port");
+    private static Socket connect(String hostPort) throws IOException {
+        String[] hp = hostPort.split(":");
+        return new Socket(hp[0], Integer.parseInt(hp[1]));
+    }
+
+    // PUT <nume> <dimensiune> <sha256> + octeti  ->  STORED <sha256> sau ERROR <motiv>
+    private static void put(String node, Path file) throws IOException {
+        String sha = Protocol.checksum(file); // amprenta merge in antet, deci o calculam inainte
+        try (Socket s = connect(node);
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            Protocol.writeHeader(out, "PUT " + file.getFileName() + " " + Files.size(file) + " " + sha);
+            try (InputStream data = Files.newInputStream(file)) {
+                data.transferTo(out); // pe bucati, oricat de mare ar fi fisierul
+            }
+            out.flush();
+            System.out.println(String.join(" ", Protocol.readHeader(in)));
         }
+    }
 
-        System.out.println("[client] coordonator configurat: " + coordinator + "; comenzi: put, get, ls, rm, nodes, exit");
-
+    // GET <nume>  ->  FILE <dimensiune> <sha256> + octeti, sau NOT_FOUND
+    private static void get(String node, String name, Path destDir) throws IOException {
+        try (Socket s = connect(node);
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            Protocol.writeHeader(out, "GET " + name);
+            String[] h = Protocol.readHeader(in);
+            if (!h[0].equals("FILE")) {
+                System.out.println(String.join(" ", h));
+                return;
+            }
+            Files.createDirectories(destDir);
+            Path tmp = destDir.resolve(name + ".part"); // ca la nod: fisierul apare doar daca e complet
+            String actual = Protocol.receiveBytes(in, Long.parseLong(h[1]), tmp);
+            if (!actual.equals(h[2])) {
+                Files.delete(tmp);
+                System.out.println("checksum diferit, fisierul a fost sters");
+                return;
+            }
+            Files.move(tmp, destDir.resolve(name), StandardCopyOption.REPLACE_EXISTING);
+            System.out.println("descarcat " + destDir.resolve(name) + ", checksum OK");
+        }
     }
 
     private static void usage(String eroare) {
         System.err.println("Eroare: " + eroare);
-        System.err.println("Utilizare: Client --coordinator localhost:7001");
+        System.err.println("Utilizare: Client put localhost:7001 fisier");
+        System.err.println("           Client get localhost:7001 nume director_destinatie");
         System.exit(1);
     }
 }

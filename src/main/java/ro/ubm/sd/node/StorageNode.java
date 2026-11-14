@@ -1,12 +1,29 @@
 package ro.ubm.sd.node;
 
+import ro.ubm.sd.common.Protocol;
+
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
+import java.io.DataInputStream;
+import java.io.DataOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.ServerSocket;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
+import java.time.LocalTime;
+import java.time.format.DateTimeFormatter;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 
 public class StorageNode {
+    private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
+    private static String id;
+
     public static void main(String[] args) throws Exception {
-        String id = null;
         int port = -1;
         String dir = null;
         boolean coordinator = false;
@@ -27,10 +44,79 @@ public class StorageNode {
         if (id == null || dir == null || port < 1 || port > 65535) {
             usage("lipsesc argumente obligatorii sau portul nu e intre 1 si 65535");
         }
-        Files.createDirectories(Path.of(dir));
+        Path folder = Path.of(dir);
+        Files.createDirectories(folder);
         String rol = coordinator ? "coordonator" : "nod de stocare";
-        System.out.println("[" + id + "] pornit: port " + port + ", director " + dir + ", rol: " + rol);
 
+        ExecutorService pool = Executors.newFixedThreadPool(8);
+        try (ServerSocket server = new ServerSocket(port)) {
+            log("pornit: port TCP " + port + ", director " + dir + ", rol: " + rol);
+            while (true) {
+                Socket client = server.accept(); // asteapta pana vine cineva
+                pool.submit(() -> handle(client, folder)); // il da unui fir liber
+            }
+        }
+    }
+
+    // o conexiune = o comanda (PUT sau GET), apoi se inchide
+    private static void handle(Socket s, Path dir) {
+        try (s;
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            String[] h = Protocol.readHeader(in);
+            if (h.length < 2 || badName(h[1])) {
+                Protocol.writeHeader(out, "ERROR nume invalid");
+                return;
+            }
+            switch (h[0]) {
+                case "PUT" -> handlePut(h, in, out, dir);
+                case "GET" -> handleGet(h, out, dir);
+                default -> Protocol.writeHeader(out, "ERROR comanda necunoscuta");
+            }
+        } catch (Exception e) {
+            log("eroare cu " + s.getRemoteSocketAddress() + ": " + e.getMessage());
+        }
+    }
+
+    // numele vine din retea: nu-l lasam sa iasa din director sau sa ceara un .part
+    private static boolean badName(String name) {
+        return name.contains("/") || name.contains("\\") || name.contains("..") || name.endsWith(".part");
+    }
+
+    // PUT <nume> <dimensiune> <sha256> + octeti
+    private static void handlePut(String[] h, DataInputStream in, DataOutputStream out, Path dir) throws IOException {
+        String name = h[1];
+        long size = Long.parseLong(h[2]);
+        String expected = h[3];
+        Path tmp = dir.resolve(name + ".part");
+        String actual = Protocol.receiveBytes(in, size, tmp);
+        if (!actual.equals(expected)) {
+            Files.deleteIfExists(tmp);
+            Protocol.writeHeader(out, "ERROR checksum diferit");
+            return;
+        }
+        Files.move(tmp, dir.resolve(name), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        Protocol.writeHeader(out, "STORED " + actual);
+        log("primit " + name + " (" + size + " octeti)");
+    }
+
+    // GET <nume>  ->  FILE <dimensiune> <sha256> + octeti, sau NOT_FOUND
+    private static void handleGet(String[] h, DataOutputStream out, Path dir) throws IOException {
+        Path file = dir.resolve(h[1]);
+        if (!Files.isRegularFile(file)) {
+            Protocol.writeHeader(out, "NOT_FOUND");
+            return;
+        }
+        Protocol.writeHeader(out, "FILE " + Files.size(file) + " " + Protocol.checksum(file));
+        try (InputStream data = Files.newInputStream(file)) {
+            data.transferTo(out); // pe bucati, oricat de mare ar fi fisierul
+        }
+        out.flush();
+        log("trimis " + h[1]);
+    }
+
+    private static void log(String msg) {
+        System.out.printf("%s [%s] %s%n", LocalTime.now().format(TIME), id, msg);
     }
 
     private static void usage(String eroare){

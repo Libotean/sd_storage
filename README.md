@@ -27,9 +27,10 @@ Fiecare proces ruleaza in terminalul lui. Nodurile (cate un terminal pentru fiec
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3
 
-Clientul:
+Clientul (o comanda pe rulare; nodul se indica direct, ca adresa:port):
 
-    java -cp target/classes ro.ubm.sd.client.Client --coordinator localhost:7001
+    java -cp target/classes ro.ubm.sd.client.Client put localhost:7001 fisier
+    java -cp target/classes ro.ubm.sd.client.Client get localhost:7001 nume director_destinatie
 
 ### Argumente
 
@@ -39,9 +40,6 @@ Clientul:
 | StorageNode | --port | portul pe care asculta nodul (1-65535) |
 | StorageNode | --dir | directorul in care nodul pastreaza fisierele; se creeaza daca lipseste |
 | StorageNode | --coordinator | optional; nodul porneste ca si coordonator (temporar, pana la alegerea prin Bully din Etapa 5) |
-| Client | --coordinator | adresa:port a coordonatorului |
 
-La Etapa 1 fiecare proces afiseaza configuratia primita si se opreste:
-
-    [n1] pornit: port 7001, director data/n1, rol: coordonator
-    [client] coordonator configurat: localhost:7001; comenzi: put, get, ls, rm, nodes, exit
+Nodul ramane pornit si asculta pe portul TCP (oprire cu Ctrl+C). Fisierul exista doar pe
+nodul care l-a primit; replicarea vine intr-o etapa urmatoare.
