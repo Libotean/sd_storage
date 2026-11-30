@@ -21,11 +21,11 @@ public class Client {
         try {
             switch (args[0]) {
                 case "put" -> {
-                    if (args.length != 3) usage("put <host:port> <fisier>");
+                    if (args.length != 3) usage("put <nod> <fisier>");
                     put(args[1], Path.of(args[2]));
                 }
                 case "get" -> {
-                    if (args.length != 4) usage("get <host:port> <nume> <director destinatie>");
+                    if (args.length != 4) usage("get <nod> <nume> <director destinatie>");
                     get(args[1], args[2], Path.of(args[3]));
                 }
                 case "nodes" -> nodes();
@@ -47,13 +47,23 @@ public class Client {
                 .forEach(System.out::println);
     }
 
-    private static Socket connect(String hostPort) throws IOException {
-        String[] hp = hostPort.split(":");
-        return new Socket(hp[0], Integer.parseInt(hp[1]));
+    // nodul e dat ca host:port (direct) sau ca ID, de exemplu n2 (aflat din anunturile HELLO)
+    private static Socket connect(String node) throws IOException, InterruptedException {
+        if (node.contains(":")) {
+            String[] hp = node.split(":");
+            return new Socket(hp[0], Integer.parseInt(hp[1]));
+        }
+        Discovery d = new Discovery(null, (m, n) -> {});
+        for (int waited = 0; waited < 3000; waited += 100) { // ne oprim cum il auzim, de obicei sub 1 s
+            Discovery.Member m = d.members().get(node);
+            if (m != null) return new Socket(m.address(), m.port());
+            Thread.sleep(100);
+        }
+        throw new IOException("nodul " + node + " nu a fost auzit in 3 s");
     }
 
     // PUT <nume> <dimensiune> <sha256> + octeti  ->  STORED <sha256> sau ERROR <motiv>
-    private static void put(String node, Path file) throws IOException {
+    private static void put(String node, Path file) throws IOException, InterruptedException {
         String sha = Protocol.checksum(file); // amprenta merge in antet, deci o calculam inainte
         try (Socket s = connect(node);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
@@ -68,7 +78,7 @@ public class Client {
     }
 
     // GET <nume>  ->  FILE <dimensiune> <sha256> + octeti, sau NOT_FOUND
-    private static void get(String node, String name, Path destDir) throws IOException {
+    private static void get(String node, String name, Path destDir) throws IOException, InterruptedException {
         try (Socket s = connect(node);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
@@ -93,9 +103,10 @@ public class Client {
 
     private static void usage(String eroare) {
         System.err.println("Eroare: " + eroare);
-        System.err.println("Utilizare: Client put localhost:7001 fisier");
-        System.err.println("           Client get localhost:7001 nume director_destinatie");
+        System.err.println("Utilizare: Client put n1 fisier");
+        System.err.println("           Client get n1 nume director_destinatie");
         System.err.println("           Client nodes");
+        System.err.println("Nodul se da prin ID (n1) sau direct ca adresa:port (localhost:7001).");
         System.exit(1);
     }
 }

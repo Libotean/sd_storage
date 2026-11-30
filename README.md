@@ -27,11 +27,15 @@ Fiecare proces ruleaza in terminalul lui. Nodurile (cate un terminal pentru fiec
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3
 
-Clientul (o comanda pe rulare; nodul se indica direct, ca adresa:port):
+Clientul (o comanda pe rulare):
 
-    java -cp target/classes ro.ubm.sd.client.Client put localhost:7001 fisier
-    java -cp target/classes ro.ubm.sd.client.Client get localhost:7001 nume director_destinatie
     java -cp target/classes ro.ubm.sd.client.Client nodes
+    java -cp target/classes ro.ubm.sd.client.Client put n1 fisier
+    java -cp target/classes ro.ubm.sd.client.Client get n1 nume director_destinatie
+
+Nodul se indica prin ID (n1), iar clientul ii afla adresa din anunturile multicast; daca nodul
+nu este auzit in 3 secunde, comanda se opreste cu eroare. Se poate da si direct ca adresa:port
+(de exemplu localhost:7001).
 
 Comanda nodes asculta grupul multicast 3 secunde si afiseaza nodurile auzite (id@adresa:port).
 
