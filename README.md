@@ -31,6 +31,15 @@ Clientul (o comanda pe rulare; nodul se indica direct, ca adresa:port):
 
     java -cp target/classes ro.ubm.sd.client.Client put localhost:7001 fisier
     java -cp target/classes ro.ubm.sd.client.Client get localhost:7001 nume director_destinatie
+    java -cp target/classes ro.ubm.sd.client.Client nodes
+
+Comanda nodes asculta grupul multicast 3 secunde si afiseaza nodurile auzite (id@adresa:port).
+
+### Descoperirea nodurilor
+
+Fiecare nod trimite la fiecare secunda HELLO;id;portTCP catre grupul UDP multicast 239.255.0.1,
+portul 4446, si afiseaza in log fiecare nod nou descoperit. Pe calculatoare diferite, portul
+4446/UDP trebuie permis in firewall.
 
 ### Argumente
 

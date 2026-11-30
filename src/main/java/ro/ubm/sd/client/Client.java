@@ -1,5 +1,6 @@
 package ro.ubm.sd.client;
 
+import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Protocol;
 
 import java.io.BufferedInputStream;
@@ -12,6 +13,7 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.Comparator;
 
 public class Client {
     public static void main(String[] args) {
@@ -26,12 +28,23 @@ public class Client {
                     if (args.length != 4) usage("get <host:port> <nume> <director destinatie>");
                     get(args[1], args[2], Path.of(args[3]));
                 }
+                case "nodes" -> nodes();
                 default -> usage("comanda necunoscuta: " + args[0]);
             }
-        } catch (IOException | RuntimeException e) {
+        } catch (IOException | InterruptedException | RuntimeException e) {
             System.err.println("Eroare: " + e);
             System.exit(1);
         }
+    }
+
+    // asculta grupul 3 s (mai mult decat intervalul HELLO) si afiseaza nodurile auzite; clientul nu se anunta
+    private static void nodes() throws IOException, InterruptedException {
+        Discovery d = new Discovery(null, (m, n) -> {});
+        Thread.sleep(3000);
+        if (d.members().isEmpty()) System.out.println("niciun nod auzit in 3 s");
+        d.members().values().stream()
+                .sorted(Comparator.comparing(Discovery.Member::id))
+                .forEach(System.out::println);
     }
 
     private static Socket connect(String hostPort) throws IOException {
@@ -82,6 +95,7 @@ public class Client {
         System.err.println("Eroare: " + eroare);
         System.err.println("Utilizare: Client put localhost:7001 fisier");
         System.err.println("           Client get localhost:7001 nume director_destinatie");
+        System.err.println("           Client nodes");
         System.exit(1);
     }
 }
