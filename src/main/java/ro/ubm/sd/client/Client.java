@@ -39,7 +39,7 @@ public class Client {
 
     // asculta grupul 3 s (mai mult decat intervalul HELLO) si afiseaza nodurile auzite; clientul nu se anunta
     private static void nodes() throws IOException, InterruptedException {
-        Discovery d = new Discovery(null, (m, n) -> {});
+        Discovery d = new Discovery(null, msg -> {});
         Thread.sleep(3000);
         if (d.members().isEmpty()) System.out.println("niciun nod auzit in 3 s");
         d.members().values().stream()
@@ -53,7 +53,7 @@ public class Client {
             String[] hp = node.split(":");
             return new Socket(hp[0], Integer.parseInt(hp[1]));
         }
-        Discovery d = new Discovery(null, (m, n) -> {});
+        Discovery d = new Discovery(null, msg -> {});
         for (int waited = 0; waited < 3000; waited += 100) { // ne oprim cum il auzim, de obicei sub 1 s
             Discovery.Member m = d.members().get(node);
             if (m != null) return new Socket(m.address(), m.port());

@@ -52,8 +52,9 @@ public class StorageNode {
         ExecutorService pool = Executors.newFixedThreadPool(8);
         try (ServerSocket server = new ServerSocket(port)) {
             log("pornit: port TCP " + port + ", director " + dir + ", rol: " + rol);
-            Discovery discovery = new Discovery(id, (m, n) -> log("nod descoperit: " + m + " (cunosc acum " + n + ")"));
+            Discovery discovery = new Discovery(id, StorageNode::log);
             discovery.announce(port);
+            discovery.watch();
             while (true) {
                 Socket client = server.accept(); // asteapta pana vine cineva
                 pool.submit(() -> handle(client, folder)); // il da unui fir liber
