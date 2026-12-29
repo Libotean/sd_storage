@@ -11,9 +11,10 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * Descoperirea nodurilor prin UDP multicast. Un nod trimite grupului HELLO;<id>;<port TCP>
+ * Descoperirea nodurilor prin UDP multicast. Un nod trimite grupului HELLO;<id>;<port TCP>;<nr>
  * la fiecare secunda; oricine e in grup (nod sau client) tine o tabela cu nodurile auzite.
  * HELLO este si heartbeat: un nod care tace prea mult devine SUSPECT, apoi CAZUT.
+ * nr creste cu fiecare mesaj si reincepe de la 1 cand procesul este repornit.
  */
 public class Discovery {
     public static final String GROUP = "239.255.0.1"; // varianta solo: nu avem numar de echipa k
@@ -25,7 +26,7 @@ public class Discovery {
 
     public enum State { ACTIV, SUSPECT, CAZUT }
 
-    public record Member(String id, InetAddress address, int port, long lastSeen, State state) {
+    public record Member(String id, InetAddress address, int port, long nr, long lastSeen, State state) {
         @Override
         public String toString() {
             return id + "@" + address.getHostAddress() + ":" + port;
@@ -54,12 +55,11 @@ public class Discovery {
 
     // trimite HELLO la fiecare INTERVAL_MS; un anunt pierdut nu conteaza, vine altul
     public void announce(int tcpPort) {
-        byte[] data = ("HELLO;" + selfId + ";" + tcpPort).getBytes(StandardCharsets.UTF_8);
-        DatagramPacket packet = new DatagramPacket(data, data.length, group);
         daemon(() -> {
-            while (true) {
+            for (long nr = 1; ; nr++) {
+                byte[] data = ("HELLO;" + selfId + ";" + tcpPort + ";" + nr).getBytes(StandardCharsets.UTF_8);
                 try {
-                    socket.send(packet);
+                    socket.send(new DatagramPacket(data, data.length, group));
                 } catch (IOException e) {
                     System.err.println("anunt HELLO esuat: " + e.getMessage());
                 }
@@ -94,20 +94,27 @@ public class Discovery {
                 long silence = now - m.lastSeen();
                 State state = silence > FAIL_MS ? State.CAZUT : silence > SUSPECT_MS ? State.SUSPECT : State.ACTIV;
                 if (state == m.state()) continue;
-                members.put(m.id(), new Member(m.id(), m.address(), m.port(), m.lastSeen(), state));
-                log.accept(m.id() + " " + state + ": niciun heartbeat de " + silence + " ms");
+                members.put(m.id(), new Member(m.id(), m.address(), m.port(), m.nr(), m.lastSeen(), state));
+                log.accept(m.id() + " " + state + ": niciun heartbeat de " + silence + " ms (ultimul #" + m.nr() + ")");
             }
         }
     }
 
-    private void onHello(String id, InetAddress address, int port) {
+    private void onHello(String id, InetAddress address, int port, long nr) {
         synchronized (members) {
-            Member m = new Member(id, address, port, System.currentTimeMillis(), State.ACTIV);
+            Member m = new Member(id, address, port, nr, System.currentTimeMillis(), State.ACTIV);
             Member old = members.put(id, m);
             if (old == null) {
                 log.accept("nod descoperit: " + m + " (cunosc acum " + members.size() + ")");
+                return;
+            }
+            long silence = m.lastSeen() - old.lastSeen();
+            if (nr <= old.nr()) { // si cand era inca ACTIV: repornirea poate dura sub 2 s
+                log.accept(id + " REPORNIT: numerele au reinceput de la #" + nr + " (ultimul era #" + old.nr()
+                        + "), dupa " + silence + " ms de tacere");
             } else if (old.state() != State.ACTIV) {
-                log.accept(id + " A REVENIT din " + old.state() + " dupa " + (m.lastSeen() - old.lastSeen()) + " ms");
+                log.accept(id + " A REVENIT din " + old.state() + " dupa " + silence + " ms, fara repornire"
+                        + (old.state() == State.CAZUT ? " -> declaratia CAZUT a fost gresita" : ""));
             }
         }
     }
@@ -120,9 +127,9 @@ public class Discovery {
                 socket.receive(packet);
                 // doar primii getLength() octeti, altfel raman resturi din datagrama anterioara
                 String[] p = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8).split(";");
-                if (p.length != 3 || !p[0].equals("HELLO") || p[1].equals(selfId)) continue; // ignoram anuntul propriu
+                if (p.length != 4 || !p[0].equals("HELLO") || p[1].equals(selfId)) continue; // ignoram anuntul propriu
                 // adresa o luam din datagrama, nu din mesaj: nodul si-ar putea anunta o adresa gresita
-                onHello(p[1], packet.getAddress(), Integer.parseInt(p[2]));
+                onHello(p[1], packet.getAddress(), Integer.parseInt(p[2]), Long.parseLong(p[3]));
             } catch (NumberFormatException e) {
                 // datagrama straina sau stricata: o ignoram, firul trebuie sa asculte mai departe
             } catch (IOException e) {

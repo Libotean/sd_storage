@@ -41,7 +41,7 @@ Comanda nodes asculta grupul multicast 3 secunde si afiseaza nodurile auzite (id
 
 ### Descoperirea nodurilor
 
-Fiecare nod trimite la fiecare secunda HELLO;id;portTCP catre grupul UDP multicast 239.255.0.1,
+Fiecare nod trimite la fiecare secunda HELLO;id;portTCP;nr catre grupul UDP multicast 239.255.0.1,
 portul 4446, si afiseaza in log fiecare nod nou descoperit. Pe calculatoare diferite, portul
 4446/UDP trebuie permis in firewall.
 
@@ -49,7 +49,11 @@ portul 4446, si afiseaza in log fiecare nod nou descoperit. Pe calculatoare dife
 
 Mesajul HELLO este si heartbeat. Fiecare nod verifica la 100 ms de cand nu i-a mai auzit pe
 ceilalti: dupa 2 secunde de tacere un nod devine SUSPECT, iar dupa 4 secunde CAZUT. Logul arata
-doar schimbarile de stare, inclusiv revenirea. Nodul cazut ramane in lista.
+doar schimbarile de stare. Nodul cazut ramane in lista.
+
+Numarul nr creste cu fiecare HELLO si reincepe de la 1 la pornirea procesului. Cand un nod revine,
+logul arata REPORNIT daca numerele au reinceput (procesul fusese oprit) sau A REVENIT daca ele
+continua (nodul a fost doar blocat ori mesajele s-au pierdut).
 
 ### Argumente
 
