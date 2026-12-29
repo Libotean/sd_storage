@@ -11,22 +11,23 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Consumer;
 
 /**
- * Descoperirea nodurilor prin UDP multicast. Un nod trimite grupului HELLO;<id>;<port TCP>;<nr>
+ * Descoperirea nodurilor prin UDP multicast. Un nod trimite grupului HELLO;<id>;<port TCP>;<nr>;<rol>
  * la fiecare secunda; oricine e in grup (nod sau client) tine o tabela cu nodurile auzite.
  * HELLO este si heartbeat: un nod care tace prea mult devine SUSPECT, apoi CAZUT.
  * nr creste cu fiecare mesaj si reincepe de la 1 cand procesul este repornit.
+ * rol este COORDONATOR sau NOD; asa afla clientul cine este coordonatorul.
  */
 public class Discovery {
-    public static final String GROUP = "239.255.0.1"; // varianta solo: nu avem numar de echipa k
+    public static final String GROUP = "239.255.0.1"; // adresa grupului multicast, aceeasi pentru toate nodurile
     public static final int PORT = 4446;
     public static final long INTERVAL_MS = 1000;
     public static final long SUSPECT_MS = 2000;
-    public static final long FAIL_MS = 4000; // sub tinta de 5 s din cerinte.md
+    public static final long FAIL_MS = 4000; // un nod cazut trebuie detectat in cel mult 5 s (cerinte.md)
     private static final long CHECK_MS = 100;
 
     public enum State { ACTIV, SUSPECT, CAZUT }
 
-    public record Member(String id, InetAddress address, int port, long nr, long lastSeen, State state) {
+    public record Member(String id, InetAddress address, int port, long nr, boolean coordinator, long lastSeen, State state) {
         @Override
         public String toString() {
             return id + "@" + address.getHostAddress() + ":" + port;
@@ -34,18 +35,19 @@ public class Discovery {
     }
 
     private final String selfId;
-    private final Consumer<String> log; // primeste fiecare schimbare: nod nou, suspect, cazut, revenit
-    private final Map<String, Member> members = new ConcurrentHashMap<>(); // se scrie doar sub synchronized (members)
+    private final Consumer<String> log; // apelat la fiecare schimbare de stare a unui nod
+    // celelalte noduri, dupa ID; modificarile se fac in synchronized (members)
+    private final Map<String, Member> members = new ConcurrentHashMap<>();
     private final InetSocketAddress group;
     private final MulticastSocket socket;
 
-    // intra in grup si incepe sa asculte; selfId = null pentru client (nu are anunt propriu)
+    // intra in grup si porneste ascultarea; selfId este null la client, care nu trimite HELLO
     public Discovery(String selfId, Consumer<String> log) throws IOException {
         this.selfId = selfId;
         this.log = log;
         group = new InetSocketAddress(InetAddress.getByName(GROUP), PORT);
         socket = new MulticastSocket(PORT);
-        socket.joinGroup(group, null); // fara joinGroup nu primim nimic
+        socket.joinGroup(group, null);
         daemon(this::listen, "descoperire-ascultare");
     }
 
@@ -53,11 +55,12 @@ public class Discovery {
         return members;
     }
 
-    // trimite HELLO la fiecare INTERVAL_MS; un anunt pierdut nu conteaza, vine altul
-    public void announce(int tcpPort) {
+    // trimite HELLO la fiecare INTERVAL_MS
+    public void announce(int tcpPort, boolean coordinator) {
+        String role = coordinator ? "COORDONATOR" : "NOD";
         daemon(() -> {
             for (long nr = 1; ; nr++) {
-                byte[] data = ("HELLO;" + selfId + ";" + tcpPort + ";" + nr).getBytes(StandardCharsets.UTF_8);
+                byte[] data = ("HELLO;" + selfId + ";" + tcpPort + ";" + nr + ";" + role).getBytes(StandardCharsets.UTF_8);
                 try {
                     socket.send(new DatagramPacket(data, data.length, group));
                 } catch (IOException e) {
@@ -72,7 +75,7 @@ public class Discovery {
         }, "descoperire-anunt");
     }
 
-    // verifica periodic cine a tacut prea mult; il porneste doar nodul, clientul asculta prea putin
+    // porneste verificarea heartbeat-urilor; folosita doar de noduri
     public void watch() {
         daemon(() -> {
             while (true) {
@@ -86,30 +89,30 @@ public class Discovery {
         }, "heartbeat-verificare");
     }
 
-    // nodul cazut ramane in tabela, ca sa-i recunoastem revenirea
+    // actualizeaza starea nodurilor dupa timpul trecut de la ultimul HELLO; nodurile cazute raman in tabela
     private void check() {
-        synchronized (members) { // altfel am putea suprascrie un HELLO sosit chiar acum
+        synchronized (members) { // firul care primeste HELLO modifica aceeasi tabela
             long now = System.currentTimeMillis();
             for (Member m : members.values()) {
                 long silence = now - m.lastSeen();
                 State state = silence > FAIL_MS ? State.CAZUT : silence > SUSPECT_MS ? State.SUSPECT : State.ACTIV;
                 if (state == m.state()) continue;
-                members.put(m.id(), new Member(m.id(), m.address(), m.port(), m.nr(), m.lastSeen(), state));
+                members.put(m.id(), new Member(m.id(), m.address(), m.port(), m.nr(), m.coordinator(), m.lastSeen(), state));
                 log.accept(m.id() + " " + state + ": niciun heartbeat de " + silence + " ms (ultimul #" + m.nr() + ")");
             }
         }
     }
 
-    private void onHello(String id, InetAddress address, int port, long nr) {
+    private void onHello(String id, InetAddress address, int port, long nr, boolean coordinator) {
         synchronized (members) {
-            Member m = new Member(id, address, port, nr, System.currentTimeMillis(), State.ACTIV);
+            Member m = new Member(id, address, port, nr, coordinator, System.currentTimeMillis(), State.ACTIV);
             Member old = members.put(id, m);
             if (old == null) {
                 log.accept("nod descoperit: " + m + " (cunosc acum " + members.size() + ")");
                 return;
             }
             long silence = m.lastSeen() - old.lastSeen();
-            if (nr <= old.nr()) { // si cand era inca ACTIV: repornirea poate dura sub 2 s
+            if (nr <= old.nr()) { // un nod repornit repede poate fi inca ACTIV in tabela
                 log.accept(id + " REPORNIT: numerele au reinceput de la #" + nr + " (ultimul era #" + old.nr()
                         + "), dupa " + silence + " ms de tacere");
             } else if (old.state() != State.ACTIV) {
@@ -125,13 +128,14 @@ public class Discovery {
             try {
                 DatagramPacket packet = new DatagramPacket(buffer, buffer.length);
                 socket.receive(packet);
-                // doar primii getLength() octeti, altfel raman resturi din datagrama anterioara
+                // bufferul e refolosit, deci sunt valizi doar primii getLength() octeti
                 String[] p = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8).split(";");
-                if (p.length != 4 || !p[0].equals("HELLO") || p[1].equals(selfId)) continue; // ignoram anuntul propriu
-                // adresa o luam din datagrama, nu din mesaj: nodul si-ar putea anunta o adresa gresita
-                onHello(p[1], packet.getAddress(), Integer.parseInt(p[2]), Long.parseLong(p[3]));
+                // mesaj invalid sau propriul HELLO
+                if (p.length != 5 || !p[0].equals("HELLO") || p[1].equals(selfId)) continue;
+                // adresa nodului este adresa sursa a datagramei
+                onHello(p[1], packet.getAddress(), Integer.parseInt(p[2]), Long.parseLong(p[3]), p[4].equals("COORDONATOR"));
             } catch (NumberFormatException e) {
-                // datagrama straina sau stricata: o ignoram, firul trebuie sa asculte mai departe
+                // port sau nr invalid: mesajul este ignorat
             } catch (IOException e) {
                 System.err.println("ascultarea grupului s-a oprit: " + e.getMessage());
                 return;
@@ -139,7 +143,7 @@ public class Discovery {
         }
     }
 
-    // fir daemon: nu tine procesul pornit dupa ce main se termina (important la client)
+    // firele daemon nu impiedica oprirea clientului la sfarsitul lui main
     private static void daemon(Runnable r, String name) {
         Thread t = new Thread(r, name);
         t.setDaemon(true);

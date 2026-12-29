@@ -37,11 +37,12 @@ Nodul se indica prin ID (n1), iar clientul ii afla adresa din anunturile multica
 nu este auzit in 3 secunde, comanda se opreste cu eroare. Se poate da si direct ca adresa:port
 (de exemplu localhost:7001).
 
-Comanda nodes asculta grupul multicast 3 secunde si afiseaza nodurile auzite (id@adresa:port).
+Comanda nodes gaseste coordonatorul prin multicast si ii cere lista nodurilor: ID, adresa, stare
+(ACTIV, SUSPECT, CAZUT), de cand tace fiecare si rolul.
 
 ### Descoperirea nodurilor
 
-Fiecare nod trimite la fiecare secunda HELLO;id;portTCP;nr catre grupul UDP multicast 239.255.0.1,
+Fiecare nod trimite la fiecare secunda HELLO;id;portTCP;nr;rol catre grupul UDP multicast 239.255.0.1,
 portul 4446, si afiseaza in log fiecare nod nou descoperit. Pe calculatoare diferite, portul
 4446/UDP trebuie permis in firewall.
 

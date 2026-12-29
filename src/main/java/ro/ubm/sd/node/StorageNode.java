@@ -16,6 +16,9 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -23,11 +26,12 @@ import java.util.concurrent.Executors;
 public class StorageNode {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
     private static String id;
+    private static int port = -1;
+    private static boolean coordinator = false;
+    private static Discovery discovery;
 
     public static void main(String[] args) throws Exception {
-        int port = -1;
         String dir = null;
-        boolean coordinator = false;
 
         try {
             for (int i = 0; i < args.length; i++) {
@@ -52,22 +56,26 @@ public class StorageNode {
         ExecutorService pool = Executors.newFixedThreadPool(8);
         try (ServerSocket server = new ServerSocket(port)) {
             log("pornit: port TCP " + port + ", director " + dir + ", rol: " + rol);
-            Discovery discovery = new Discovery(id, StorageNode::log);
-            discovery.announce(port);
+            discovery = new Discovery(id, StorageNode::log);
+            discovery.announce(port, coordinator);
             discovery.watch();
             while (true) {
-                Socket client = server.accept(); // asteapta pana vine cineva
-                pool.submit(() -> handle(client, folder)); // il da unui fir liber
+                Socket client = server.accept();
+                pool.submit(() -> handle(client, folder));
             }
         }
     }
 
-    // o conexiune = o comanda (PUT sau GET), apoi se inchide
+    // trateaza o singura comanda (PUT, GET sau STATUS), apoi inchide conexiunea
     private static void handle(Socket s, Path dir) {
         try (s;
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
             String[] h = Protocol.readHeader(in);
+            if (h[0].equals("STATUS")) {
+                handleStatus(out, s.getLocalAddress().getHostAddress());
+                return;
+            }
             if (h.length < 2 || badName(h[1])) {
                 Protocol.writeHeader(out, "ERROR nume invalid");
                 return;
@@ -82,7 +90,26 @@ public class StorageNode {
         }
     }
 
-    // numele vine din retea: nu-l lasam sa iasa din director sau sa ceara un .part
+    // STATUS  ->  NODE_LIST <cate> + cate un rand <id> <adresa:port> <stare> <tacere ms> <rol>, sau ERROR
+    private static void handleStatus(DataOutputStream out, String ownAddress) throws IOException {
+        if (!coordinator) {
+            Protocol.writeHeader(out, "ERROR nu sunt coordonator");
+            return;
+        }
+        List<String> rows = new ArrayList<>();
+        // members() contine doar celelalte noduri, deci coordonatorul se adauga separat
+        rows.add(id + " " + ownAddress + ":" + port + " ACTIV 0 COORDONATOR");
+        long now = System.currentTimeMillis();
+        for (Discovery.Member m : discovery.members().values()) {
+            rows.add(m.id() + " " + m.address().getHostAddress() + ":" + m.port() + " " + m.state() + " "
+                    + (now - m.lastSeen()) + " " + (m.coordinator() ? "COORDONATOR" : "NOD"));
+        }
+        Collections.sort(rows); // ordonare dupa ID
+        Protocol.writeHeader(out, "NODE_LIST " + rows.size());
+        for (String row : rows) Protocol.writeHeader(out, row);
+    }
+
+    // respinge numele care ies din directorul nodului (../) si fisierele temporare .part
     private static boolean badName(String name) {
         return name.contains("/") || name.contains("\\") || name.contains("..") || name.endsWith(".part");
     }
@@ -113,7 +140,7 @@ public class StorageNode {
         }
         Protocol.writeHeader(out, "FILE " + Files.size(file) + " " + Protocol.checksum(file));
         try (InputStream data = Files.newInputStream(file)) {
-            data.transferTo(out); // pe bucati, oricat de mare ar fi fisierul
+            data.transferTo(out); // copiaza pe bucati, nu incarca tot fisierul in memorie
         }
         out.flush();
         log("trimis " + h[1]);

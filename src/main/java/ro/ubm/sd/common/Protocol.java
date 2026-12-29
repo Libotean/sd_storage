@@ -13,13 +13,13 @@ import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
 
 /**
- * Unelte comune pentru nod si client: antetul mesajelor TCP, primirea exacta
+ * Metode comune pentru nod si client: antetul mesajelor TCP, primirea exacta
  * a octetilor unui fisier si checksum-ul SHA-256.
- * Nume de fisiere fara spatii (antetul se desparte dupa spatiu).
+ * Campurile antetului sunt separate prin spatiu, deci numele fisierelor nu pot contine spatii.
  */
 public class Protocol {
 
-    // writeUTF scrie intai lungimea pe 2 octeti, deci antetul nu se amesteca cu fisierul
+    // writeUTF scrie lungimea inaintea textului, deci se stie unde se termina antetul
     public static void writeHeader(DataOutputStream out, String header) throws IOException {
         out.writeUTF(header);
         out.flush();
@@ -29,14 +29,14 @@ public class Protocol {
         return in.readUTF().split(" ");
     }
 
-    // citeste exact size octeti in target, pe bucati, si intoarce checksum-ul lor
+    // salveaza exact size octeti in target si intoarce checksum-ul SHA-256
     public static String receiveBytes(InputStream in, long size, Path target) throws IOException {
         MessageDigest sha = sha256();
         byte[] buffer = new byte[64 * 1024];
         long remaining = size;
         try (OutputStream out = Files.newOutputStream(target)) {
             while (remaining > 0) {
-                // min(...) ca sa nu citim din mesajul urmator
+                // nu citi peste sfarsitul fisierului
                 int n = in.read(buffer, 0, (int) Math.min(buffer.length, remaining));
                 if (n < 0) throw new EOFException("conexiune inchisa dupa "
                         + (size - remaining) + " din " + size + " octeti");

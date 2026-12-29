@@ -53,7 +53,7 @@ Fisierul .meta permite reconstruirea metadatelor (Etapa 6): daca coordonatorul c
 
 ### Regula de alegere a nodurilor pentru o copie noua
 
-Dintre nodurile cu starea ACTIV, coordonatorul alege cele doua noduri distincte care detin cele mai putine fisiere; la egalitate decide ID-ul nodului (ordine alfabetica). Regula este determinista (usor de testat), echilibreaza incarcarea si face ca un nod nou adaugat la rulare sa fie folosit imediat. Coordonatorul este si el nod de stocare si poate fi ales.
+Coordonatorul foloseste round-robin (Laboratorul 4): nodurile cu starea ACTIV, in ordinea ID-ului, primesc fisierele pe rand, cu un contor care creste la fiecare incarcare. Pentru cele doua copii se iau nodul la rand si urmatorul din lista, deci doua noduri distincte. Un nod SUSPECT sau CAZUT iese din rotatie, iar un nod nou adaugat la rulare intra in rotatie. Coordonatorul este si el nod de stocare si poate fi ales.
 
 ## 3. Cerinte nefunctionale si obiective masurabile
 

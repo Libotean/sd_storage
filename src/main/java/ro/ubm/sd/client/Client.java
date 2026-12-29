@@ -13,7 +13,7 @@ import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
-import java.util.Comparator;
+import java.util.function.Predicate;
 
 public class Client {
     public static void main(String[] args) {
@@ -37,40 +37,58 @@ public class Client {
         }
     }
 
-    // asculta grupul 3 s (mai mult decat intervalul HELLO) si afiseaza nodurile auzite; clientul nu se anunta
+    // STATUS  ->  NODE_LIST <cate> + cate un rand pentru fiecare nod, sau ERROR <motiv>
     private static void nodes() throws IOException, InterruptedException {
-        Discovery d = new Discovery(null, msg -> {});
-        Thread.sleep(3000);
-        if (d.members().isEmpty()) System.out.println("niciun nod auzit in 3 s");
-        d.members().values().stream()
-                .sorted(Comparator.comparing(Discovery.Member::id))
-                .forEach(System.out::println);
+        Discovery.Member c = waitFor(Discovery.Member::coordinator, "coordonatorul");
+        try (Socket s = new Socket(c.address(), c.port());
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            s.setSoTimeout(3000); // renunta daca coordonatorul nu raspunde in 3 s
+            Protocol.writeHeader(out, "STATUS");
+            String[] h = Protocol.readHeader(in);
+            if (!h[0].equals("NODE_LIST")) {
+                System.out.println(String.join(" ", h));
+                return;
+            }
+            System.out.printf("%-6s %-22s %-8s %10s  %s%n", "nod", "adresa", "stare", "tacere ms", "rol");
+            for (int i = 0; i < Integer.parseInt(h[1]); i++) {
+                System.out.printf("%-6s %-22s %-8s %10s  %s%n", (Object[]) Protocol.readHeader(in));
+            }
+        }
     }
 
-    // nodul e dat ca host:port (direct) sau ca ID, de exemplu n2 (aflat din anunturile HELLO)
+    // node este host:port sau ID-ul unui nod (ex. n2), caz in care adresa se afla din HELLO
     private static Socket connect(String node) throws IOException, InterruptedException {
         if (node.contains(":")) {
             String[] hp = node.split(":");
             return new Socket(hp[0], Integer.parseInt(hp[1]));
         }
+        Discovery.Member m = waitFor(x -> x.id().equals(node), "nodul " + node);
+        return new Socket(m.address(), m.port());
+    }
+
+    // asteapta cel mult 3 s un HELLO de la un nod care indeplineste conditia wanted
+    private static Discovery.Member waitFor(Predicate<Discovery.Member> wanted, String what)
+            throws IOException, InterruptedException {
         Discovery d = new Discovery(null, msg -> {});
-        for (int waited = 0; waited < 3000; waited += 100) { // ne oprim cum il auzim, de obicei sub 1 s
-            Discovery.Member m = d.members().get(node);
-            if (m != null) return new Socket(m.address(), m.port());
+        for (int waited = 0; waited < 3000; waited += 100) {
+            for (Discovery.Member m : d.members().values()) {
+                if (wanted.test(m)) return m;
+            }
             Thread.sleep(100);
         }
-        throw new IOException("nodul " + node + " nu a fost auzit in 3 s");
+        throw new IOException(what + " nu a fost auzit in 3 s");
     }
 
     // PUT <nume> <dimensiune> <sha256> + octeti  ->  STORED <sha256> sau ERROR <motiv>
     private static void put(String node, Path file) throws IOException, InterruptedException {
-        String sha = Protocol.checksum(file); // amprenta merge in antet, deci o calculam inainte
+        String sha = Protocol.checksum(file); // checksum-ul se trimite in antet, inaintea continutului
         try (Socket s = connect(node);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
             Protocol.writeHeader(out, "PUT " + file.getFileName() + " " + Files.size(file) + " " + sha);
             try (InputStream data = Files.newInputStream(file)) {
-                data.transferTo(out); // pe bucati, oricat de mare ar fi fisierul
+                data.transferTo(out); // copiaza pe bucati, nu incarca tot fisierul in memorie
             }
             out.flush();
             System.out.println(String.join(" ", Protocol.readHeader(in)));
@@ -89,7 +107,7 @@ public class Client {
                 return;
             }
             Files.createDirectories(destDir);
-            Path tmp = destDir.resolve(name + ".part"); // ca la nod: fisierul apare doar daca e complet
+            Path tmp = destDir.resolve(name + ".part"); // se redenumeste abia dupa verificarea checksum-ului
             String actual = Protocol.receiveBytes(in, Long.parseLong(h[1]), tmp);
             if (!actual.equals(h[2])) {
                 Files.delete(tmp);
