@@ -71,7 +71,7 @@ public class StorageNode {
             log("pornit: port TCP " + port + ", director " + dir);
             election = new Election(id, discovery, StorageNode::log);
             discovery.announce(port, election::isLeader);
-            discovery.watch(election::onCoordinatorHello);
+            discovery.watch(election::onCoordinatorHello, election::onNodeFailed);
             election.startElection("pornire");
             while (true) {
                 Socket client = server.accept();

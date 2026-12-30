@@ -95,6 +95,13 @@ class Election {
         if (smaller) startElection(from + " are ID mai mic");
     }
 
+    // caderea unui nod care nu este coordonator nu cere o alegere
+    void onNodeFailed(String id) {
+        if (!id.equals(leader)) return;
+        leader = null;
+        startElection("coordonatorul " + id + " a cazut");
+    }
+
     // HELLO cu rolul COORDONATOR: corecteaza cazul in care mesajul COORDINATOR nu a ajuns,
     // de exemplu cand doua noduri pornesc simultan si nu se cunosc inca
     void onCoordinatorHello(String from) {

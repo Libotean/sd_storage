@@ -42,6 +42,7 @@ public class Discovery {
     private final InetSocketAddress group;
     private final MulticastSocket socket;
     private volatile Consumer<String> coordinatorHeard = id -> {}; // apelat la fiecare HELLO al unui coordonator
+    private Consumer<String> nodeFailed; // apelat cand un nod devine CAZUT
     private volatile boolean selfHeard = false; // s-a primit un HELLO cu ID-ul selfId
 
     // intra in grup si porneste ascultarea; selfId este null la client, care nu trimite HELLO
@@ -95,8 +96,9 @@ public class Discovery {
     }
 
     // porneste verificarea heartbeat-urilor; folosita doar de noduri
-    public void watch(Consumer<String> coordinatorHeard) {
+    public void watch(Consumer<String> coordinatorHeard, Consumer<String> nodeFailed) {
         this.coordinatorHeard = coordinatorHeard;
+        this.nodeFailed = nodeFailed;
         daemon(() -> {
             while (true) {
                 check();
@@ -119,6 +121,7 @@ public class Discovery {
                 if (state == m.state()) continue;
                 members.put(m.id(), new Member(m.id(), m.address(), m.port(), m.nr(), m.coordinator(), m.lastSeen(), state));
                 log.accept(m.id() + " " + state + ": niciun heartbeat de " + silence + " ms (ultimul #" + m.nr() + ")");
+                if (state == State.CAZUT) nodeFailed.accept(m.id());
             }
         }
     }

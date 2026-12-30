@@ -57,8 +57,17 @@ fiecare nod trimite ELECTION nodurilor cu ID mai mare. Daca niciunul nu raspunde
 devine coordonator si trimite COORDINATOR celorlalte. Daca primeste OK, asteapta 2 secunde mesajul
 COORDINATOR, apoi reia alegerea. Un nod cu ID mai mare pornit ulterior preia rolul.
 
+Alegerea porneste si cand coordonatorul devine CAZUT; caderea altui nod nu cere o alegere. Un
+coordonator blocat este inlocuit, iar cand isi revine isi reia rolul.
+
 Rolul apare si in HELLO; asa afla clientul cine este coordonatorul. Daca doua noduri se declara
 simultan coordonator, cel cu ID mai mare reia alegerea si ramane singurul.
+
+Timpul de realegere (RNF-05, cel mult 10 s), cu 3 noduri pe acelasi calculator si n3 oprit cu
+kill -9, in 6 masuratori: intre 3,7 si 4,6 s de la oprire pana cand n1 afla ca n2 este coordonator,
+in medie 4,1 s. Detectarea caderii (RNF-03, cel mult 5 s) dureaza intre 3,2 si 4,1 s. Restul de
+aproximativ 0,5 s este asteptarea raspunsului de la n3. O alegere foloseste 5 mesaje: 3 ELECTION,
+1 OK si 1 COORDINATOR.
 
 Noul coordonator porneste cu lista de fisiere goala, chiar daca fisierele sunt pe discurile nodurilor.
 
