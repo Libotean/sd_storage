@@ -82,12 +82,12 @@ Fiecare comanda se ruleaza din directorul proiectului, dupa compilare (mvn -q pa
 
 | Pas | Actiunea operatorului | Comanda exacta | Ce trebuie sa se vada | Functioneaza din etapa |
 |---|---|---|---|---|
-| 1 | porneste nodurile n1, n2, n3 in terminale separate, apoi clientul | terminal 1: java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1 --coordinator; terminal 2: java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2; terminal 3: java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3; terminal 4: java -cp target/classes ro.ubm.sd.client.Client nodes | fiecare nod ii descopera pe ceilalti; n1 este coordonator | 2 |
+| 1 | porneste nodurile n1, n2, n3 in terminale separate, apoi clientul | terminal 1: java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1; terminal 2: java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2; terminal 3: java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3; terminal 4: java -cp target/classes ro.ubm.sd.client.Client nodes | fiecare nod ii descopera pe ceilalti; coordonatorul ales este n3, nodul cu cel mai mare ID | 2 |
 | 2 | incarca un fisier din client | put raport.pdf | ID-ul fisierului si doua noduri distincte care il detin | 2 |
 | 3 | descarca fisierul | get raport.pdf ./out/ | fisierul salvat in ./out/, cu checksum identic | 2 |
 | 4 | porneste nodul n4, fara a opri ceva | terminal 5: java -cp target/classes ro.ubm.sd.node.StorageNode --id n4 --port 7004 --dir data/n4; apoi in client: nodes | n4 apare in nodes; urmatoarele incarcari il pot folosi | 4 |
 | 5 | opreste brusc un nod care detine raport.pdf | in client: ls (se vede ce noduri au fisierul); jps -l (se afla PID-ul nodului); Windows: taskkill /F /PID numar, Linux: kill -9 numar; apoi in client: nodes si get raport.pdf ./out/ | nodul este marcat cazut; get raport.pdf reuseste din cealalta copie | 3 |
-| 6 | opreste brusc coordonatorul | jps -l (PID-ul lui n1); Windows: taskkill /F /PID numar, Linux: kill -9 numar; apoi in client: nodes | nodurile ramase aleg un nou coordonator | 5 |
+| 6 | opreste brusc coordonatorul | jps -l (PID-ul coordonatorului, aflat cu nodes); Windows: taskkill /F /PID numar, Linux: kill -9 numar; apoi in client: nodes | nodurile ramase aleg un nou coordonator | 5 |
 | 7 | verifica fisierele dupa realegere | in client: ls, apoi get raport.pdf ./out/ | metadatele sunt reconstruite; fisierul ramane accesibil | 6 |
 
 ## 5. Schita protocolului
@@ -105,4 +105,6 @@ Fiecare mesaj are un antet (o linie de text); cand mesajul transporta un fisier,
 | LIST | client -> coordonator | nimic | FILES cu lista fisierelor (nume, dimensiune, ID, nodurile cu copii); lista poate fi goala |
 | REMOVE | client -> coordonator | nume | REMOVED cu nodurile de pe care s-a sters, sau NOT_FOUND |
 | DELETE | coordonator -> nod | ID fisier | DELETED sau NOT_FOUND (nodul sterge continutul si fisierul .meta) |
+| ELECTION | nod -> nodurile cu ID mai mare | ID-ul expeditorului | OK, sau nimic daca nodul este cazut |
+| COORDINATOR | noul coordonator -> nodurile cu ID mai mic | ID-ul expeditorului | ACK |
 | STATUS | client -> coordonator | nimic | NODE_LIST cu fiecare nod (ID, adresa:port, stare, ultimul heartbeat, numarul de fisiere) si ID-ul coordonatorului |

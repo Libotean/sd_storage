@@ -32,7 +32,7 @@ public class Protocol {
     public static Socket connect(String host, int port, int readTimeoutMs) throws IOException {
         Socket s = new Socket();
         try {
-            s.connect(new InetSocketAddress(host, port), TIMEOUT_MS);
+            s.connect(new InetSocketAddress(host, port), Math.min(TIMEOUT_MS, readTimeoutMs));
             s.setSoTimeout(readTimeoutMs);
             return s;
         } catch (IOException e) {

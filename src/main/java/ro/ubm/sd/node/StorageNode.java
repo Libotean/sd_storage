@@ -33,8 +33,8 @@ public class StorageNode {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
     private static String id;
     private static int port = -1;
-    private static boolean coordinator = false;
     private static Discovery discovery;
+    private static Election election;
     // folosite doar de coordonator
     private static final FileTable files = new FileTable();
     private static final AtomicInteger next = new AtomicInteger(); // contorul round-robin
@@ -48,7 +48,6 @@ public class StorageNode {
                     case "--id" -> id = args[++i];
                     case "--port" -> port = Integer.parseInt(args[++i]);
                     case "--dir" -> dir = args[++i];
-                    case "--coordinator" -> coordinator = true;
                     default -> usage("argument necunoscut: " + args[i]);
                 }
             }
@@ -58,9 +57,9 @@ public class StorageNode {
         if (id == null || dir == null || port < 1 || port > 65535) {
             usage("lipsesc argumente obligatorii sau portul nu e intre 1 si 65535");
         }
+        if (!Discovery.validId(id)) usage("ID-ul trebuie sa fie n urmat de un numar, de exemplu n1");
         Path folder = Path.of(dir);
         Files.createDirectories(folder);
-        String rol = coordinator ? "coordonator" : "nod de stocare";
 
         ExecutorService pool = Executors.newCachedThreadPool();
         try (ServerSocket server = new ServerSocket(port)) {
@@ -69,9 +68,11 @@ public class StorageNode {
                 System.err.println("Eroare: ID-ul " + id + " este folosit de alt nod pornit");
                 System.exit(1);
             }
-            log("pornit: port TCP " + port + ", director " + dir + ", rol: " + rol);
-            discovery.announce(port, coordinator);
-            discovery.watch();
+            log("pornit: port TCP " + port + ", director " + dir);
+            election = new Election(id, discovery, StorageNode::log);
+            discovery.announce(port, election::isLeader);
+            discovery.watch(election::onCoordinatorHello);
+            election.startElection("pornire");
             while (true) {
                 Socket client = server.accept();
                 pool.submit(() -> handle(client, folder));
@@ -94,8 +95,17 @@ public class StorageNode {
                     case "PUT" -> handlePut(h, in, out, dir);
                     case "GET" -> handleGet(h, out, dir);
                     case "DELETE" -> handleDelete(h, out, dir);
+                    case "ELECTION" -> {
+                        Discovery.idNumber(h[1]); // arunca exceptie daca ID-ul este invalid
+                        Protocol.writeHeader(out, "OK");
+                        election.onElection(h[1]);
+                    }
+                    case "COORDINATOR" -> {
+                        election.onCoordinator(h[1]);
+                        Protocol.writeHeader(out, "ACK");
+                    }
                     case "STATUS", "ALLOCATE", "COMMIT", "LOCATE", "LIST", "REMOVE" -> {
-                        if (!coordinator) {
+                        if (!election.isLeader()) {
                             Protocol.writeHeader(out, "ERROR nu sunt coordonator");
                             return;
                         }
@@ -127,7 +137,7 @@ public class StorageNode {
         long now = System.currentTimeMillis();
         for (Discovery.Member m : discovery.members().values()) {
             rows.add(m.id() + " " + m.address().getHostAddress() + ":" + m.port() + " " + m.state() + " "
-                    + (now - m.lastSeen()) + " " + files.count(m.id()) + " " + (m.coordinator() ? "COORDONATOR" : "NOD"));
+                    + (now - m.lastSeen()) + " " + files.count(m.id()) + " NOD");
         }
         Collections.sort(rows); // ordonare dupa ID
         Protocol.writeHeader(out, "NODE_LIST " + rows.size());
@@ -286,15 +296,13 @@ public class StorageNode {
 
     // anunta coordonatorul ca fisierul este salvat; intoarce false daca acesta il refuza
     private static boolean commit(UUID fileId, String checksum) throws IOException {
-        if (coordinator) return files.commit(fileId, id, checksum);
-        for (Discovery.Member m : discovery.members().values()) {
-            if (m.coordinator() && m.state() != Discovery.State.CAZUT) {
-                String[] h = Protocol.ask(m.address().getHostAddress(), m.port(),
-                        "COMMIT " + fileId + " " + id + " " + checksum, Protocol.TIMEOUT_MS);
-                return h[0].equals("OK");
-            }
-        }
-        throw new IOException("niciun coordonator cunoscut");
+        if (election.isLeader()) return files.commit(fileId, id, checksum);
+        String leader = election.leader();
+        Discovery.Member m = leader == null ? null : discovery.members().get(leader);
+        if (m == null) throw new IOException("niciun coordonator cunoscut");
+        String[] h = Protocol.ask(m.address().getHostAddress(), m.port(),
+                "COMMIT " + fileId + " " + id + " " + checksum, Protocol.TIMEOUT_MS);
+        return h[0].equals("OK");
     }
 
     // fisierul .meta contine datele din care se poate reface tabela coordonatorului (Etapa 6)
@@ -337,7 +345,7 @@ public class StorageNode {
 
     private static void usage(String eroare){
         System.err.println("Eroare: " + eroare);
-        System.err.println("Utilizare: StorageNode --id n1 --port 7001 --dir data/n1 [--coordinator]");
+        System.err.println("Utilizare: StorageNode --id n1 --port 7001 --dir data/n1");
         System.exit(1);
     }
 }

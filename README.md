@@ -23,7 +23,7 @@ Clasele compilate ajung in target/classes.
 
 Fiecare proces ruleaza in terminalul lui. Nodurile (cate un terminal pentru fiecare):
 
-    java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1 --coordinator
+    java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3
 
@@ -49,6 +49,18 @@ numele se poate refolosi, dar copia ramane pe discul nodului; curatarea ei vine 
 
 Comanda nodes cere coordonatorului lista nodurilor: ID, adresa, stare
 (ACTIV, SUSPECT, CAZUT), de cand tace fiecare, cate fisiere are si rolul.
+
+### Alegerea coordonatorului
+
+Coordonatorul se alege cu algoritmul Bully: castiga nodul pornit cu cel mai mare ID. La pornire,
+fiecare nod trimite ELECTION nodurilor cu ID mai mare. Daca niciunul nu raspunde OK in 500 ms, nodul
+devine coordonator si trimite COORDINATOR celorlalte. Daca primeste OK, asteapta 2 secunde mesajul
+COORDINATOR, apoi reia alegerea. Un nod cu ID mai mare pornit ulterior preia rolul.
+
+Rolul apare si in HELLO; asa afla clientul cine este coordonatorul. Daca doua noduri se declara
+simultan coordonator, cel cu ID mai mare reia alegerea si ramane singurul.
+
+Noul coordonator porneste cu lista de fisiere goala, chiar daca fisierele sunt pe discurile nodurilor.
 
 ### Descoperirea nodurilor
 
@@ -101,10 +113,9 @@ trebuie deschise portul 4446/UDP si portul TCP al fiecarui nod.
 
 | Proces | Argument | Semnificatie |
 |---|---|---|
-| StorageNode | --id | identificatorul nodului, de exemplu n1 |
+| StorageNode | --id | identificatorul nodului: n urmat de un numar, de exemplu n1 |
 | StorageNode | --port | portul pe care asculta nodul (1-65535) |
 | StorageNode | --dir | directorul in care nodul pastreaza fisierele; se creeaza daca lipseste |
-| StorageNode | --coordinator | optional; nodul porneste ca si coordonator (temporar, pana la alegerea prin Bully din Etapa 5) |
 
 Nodul ramane pornit si asculta pe portul TCP (oprire cu Ctrl+C). Fisierul se
 salveaza in directorul nodului sub ID-ul lui (UUID), alaturi de UUID.meta cu numele, dimensiunea si

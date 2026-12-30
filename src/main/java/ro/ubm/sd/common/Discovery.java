@@ -8,6 +8,7 @@ import java.net.MulticastSocket;
 import java.nio.charset.StandardCharsets;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
 
 /**
@@ -40,6 +41,7 @@ public class Discovery {
     private final Map<String, Member> members = new ConcurrentHashMap<>();
     private final InetSocketAddress group;
     private final MulticastSocket socket;
+    private volatile Consumer<String> coordinatorHeard = id -> {}; // apelat la fiecare HELLO al unui coordonator
     private volatile boolean selfHeard = false; // s-a primit un HELLO cu ID-ul selfId
 
     // intra in grup si porneste ascultarea; selfId este null la client, care nu trimite HELLO
@@ -56,17 +58,27 @@ public class Discovery {
         return members;
     }
 
+    // ID-ul este litera n urmata de un numar, folosit la alegerea coordonatorului
+    public static boolean validId(String id) {
+        return id.matches("n[0-9]{1,9}");
+    }
+
+    public static int idNumber(String id) {
+        if (!validId(id)) throw new IllegalArgumentException("ID invalid: " + id);
+        return Integer.parseInt(id.substring(1));
+    }
+
     // asculta 2 s daca alt nod foloseste deja ID-ul; se apeleaza inainte de announce(), cand nodul nu trimite inca HELLO
     public boolean idInUse() throws InterruptedException {
         Thread.sleep(2 * INTERVAL_MS);
         return selfHeard;
     }
 
-    // trimite HELLO la fiecare INTERVAL_MS
-    public void announce(int tcpPort, boolean coordinator) {
-        String role = coordinator ? "COORDONATOR" : "NOD";
+    // trimite HELLO la fiecare INTERVAL_MS; rolul se citeste de fiecare data, pentru ca se poate schimba
+    public void announce(int tcpPort, BooleanSupplier coordinator) {
         daemon(() -> {
             for (long nr = 1; ; nr++) {
+                String role = coordinator.getAsBoolean() ? "COORDONATOR" : "NOD";
                 byte[] data = ("HELLO;" + selfId + ";" + tcpPort + ";" + nr + ";" + role).getBytes(StandardCharsets.UTF_8);
                 try {
                     socket.send(new DatagramPacket(data, data.length, group));
@@ -83,7 +95,8 @@ public class Discovery {
     }
 
     // porneste verificarea heartbeat-urilor; folosita doar de noduri
-    public void watch() {
+    public void watch(Consumer<String> coordinatorHeard) {
+        this.coordinatorHeard = coordinatorHeard;
         daemon(() -> {
             while (true) {
                 check();
@@ -137,13 +150,14 @@ public class Discovery {
                 socket.receive(packet);
                 // bufferul e refolosit, deci sunt valizi doar primii getLength() octeti
                 String[] p = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8).split(";");
-                if (p.length != 5 || !p[0].equals("HELLO")) continue; // mesaj invalid
+                if (p.length != 5 || !p[0].equals("HELLO") || !validId(p[1])) continue; // mesaj invalid
                 if (p[1].equals(selfId)) {
                     selfHeard = true;
                     continue;
                 }
                 // adresa nodului este adresa sursa a datagramei
                 onHello(p[1], packet.getAddress(), Integer.parseInt(p[2]), Long.parseLong(p[3]), p[4].equals("COORDONATOR"));
+                if (p[4].equals("COORDONATOR")) coordinatorHeard.accept(p[1]);
             } catch (NumberFormatException e) {
                 // port sau nr invalid: mesajul este ignorat
             } catch (IOException e) {
