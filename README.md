@@ -66,6 +66,37 @@ Numarul nr creste cu fiecare HELLO si reincepe de la 1 la pornirea procesului. C
 logul arata REPORNIT daca numerele au reinceput (procesul fusese oprit) sau A REVENIT daca ele
 continua (nodul a fost doar blocat ori mesajele s-au pierdut).
 
+### Adaugarea unui nod la rulare
+
+    java -cp target/classes ro.ubm.sd.node.StorageNode --id n4 --port 7004 --dir data/n4
+
+Nodul nou apare in nodes si primeste fisiere la urmatoarele incarcari; fisierele vechi nu se muta.
+La pornire, fiecare nod asculta grupul 2 secunde: daca ID-ul lui este folosit de alt nod, se opreste
+cu eroare. La fel daca portul este ocupat.
+
+### Testul de debit
+
+Cu nodurile pornite:
+
+    java -cp target/classes TestDebit.java
+
+Testul incarca in paralel 10 fisiere de 100 MB, afiseaza timpul total si debitul, apoi sterge
+fisierele. Se ruleaza o data cu un nod si o data cu trei noduri.
+
+Rezultate cu toate procesele pe acelasi calculator (3 masuratori pentru fiecare configuratie):
+
+| Noduri | Debit (MB/s) | Media |
+|---|---|---|
+| 1 | 257, 256, 256 | 256 |
+| 3 | 251, 254, 273 | 259 |
+
+Debitul nu creste, desi fisierele se impart 4/3/3: clientii si nodurile folosesc acelasi disc si
+acelasi procesor. Scalarea trebuie masurata cu nodurile pe calculatoare diferite.
+
+In retea, fiecare calculator porneste un nod cu ID propriu, iar testul se ruleaza de pe un calculator
+fara nod. Calculatoarele trebuie sa fie in aceeasi retea locala, cu multicast permis, iar in firewall
+trebuie deschise portul 4446/UDP si portul TCP al fiecarui nod.
+
 ### Argumente
 
 | Proces | Argument | Semnificatie |

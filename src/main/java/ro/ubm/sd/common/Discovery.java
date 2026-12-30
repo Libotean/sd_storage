@@ -40,6 +40,7 @@ public class Discovery {
     private final Map<String, Member> members = new ConcurrentHashMap<>();
     private final InetSocketAddress group;
     private final MulticastSocket socket;
+    private volatile boolean selfHeard = false; // s-a primit un HELLO cu ID-ul selfId
 
     // intra in grup si porneste ascultarea; selfId este null la client, care nu trimite HELLO
     public Discovery(String selfId, Consumer<String> log) throws IOException {
@@ -53,6 +54,12 @@ public class Discovery {
 
     public Map<String, Member> members() {
         return members;
+    }
+
+    // asculta 2 s daca alt nod foloseste deja ID-ul; se apeleaza inainte de announce(), cand nodul nu trimite inca HELLO
+    public boolean idInUse() throws InterruptedException {
+        Thread.sleep(2 * INTERVAL_MS);
+        return selfHeard;
     }
 
     // trimite HELLO la fiecare INTERVAL_MS
@@ -130,8 +137,11 @@ public class Discovery {
                 socket.receive(packet);
                 // bufferul e refolosit, deci sunt valizi doar primii getLength() octeti
                 String[] p = new String(packet.getData(), 0, packet.getLength(), StandardCharsets.UTF_8).split(";");
-                // mesaj invalid sau propriul HELLO
-                if (p.length != 5 || !p[0].equals("HELLO") || p[1].equals(selfId)) continue;
+                if (p.length != 5 || !p[0].equals("HELLO")) continue; // mesaj invalid
+                if (p[1].equals(selfId)) {
+                    selfHeard = true;
+                    continue;
+                }
                 // adresa nodului este adresa sursa a datagramei
                 onHello(p[1], packet.getAddress(), Integer.parseInt(p[2]), Long.parseLong(p[3]), p[4].equals("COORDONATOR"));
             } catch (NumberFormatException e) {

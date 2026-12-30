@@ -11,6 +11,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.Reader;
 import java.io.Writer;
+import java.net.BindException;
 import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.file.Files;
@@ -61,16 +62,23 @@ public class StorageNode {
         Files.createDirectories(folder);
         String rol = coordinator ? "coordonator" : "nod de stocare";
 
-        ExecutorService pool = Executors.newFixedThreadPool(8);
+        ExecutorService pool = Executors.newCachedThreadPool();
         try (ServerSocket server = new ServerSocket(port)) {
-            log("pornit: port TCP " + port + ", director " + dir + ", rol: " + rol);
             discovery = new Discovery(id, StorageNode::log);
+            if (discovery.idInUse()) {
+                System.err.println("Eroare: ID-ul " + id + " este folosit de alt nod pornit");
+                System.exit(1);
+            }
+            log("pornit: port TCP " + port + ", director " + dir + ", rol: " + rol);
             discovery.announce(port, coordinator);
             discovery.watch();
             while (true) {
                 Socket client = server.accept();
                 pool.submit(() -> handle(client, folder));
             }
+        } catch (BindException e) {
+            System.err.println("Eroare: portul " + port + " este ocupat");
+            System.exit(1);
         }
     }
 
