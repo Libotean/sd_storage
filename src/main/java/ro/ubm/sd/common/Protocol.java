@@ -1,23 +1,55 @@
 package ro.ubm.sd.common;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.net.InetSocketAddress;
+import java.net.Socket;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
+import java.util.Arrays;
 import java.util.HexFormat;
 
 /**
- * Metode comune pentru nod si client: antetul mesajelor TCP, primirea exacta
+ * Metode comune pentru nod si client: conectarea, antetul mesajelor TCP, primirea exacta
  * a octetilor unui fisier si checksum-ul SHA-256.
- * Campurile antetului sunt separate prin spatiu, deci numele fisierelor nu pot contine spatii.
+ * Campurile antetului sunt separate prin spatiu. Numele fisierului poate contine spatii,
+ * deci este mereu ultimul camp si se citeste cu rest().
  */
 public class Protocol {
+    public static final long MAX_SIZE = 1024L * 1024 * 1024; // 1 GB (cerinte.md)
+    public static final int TIMEOUT_MS = 3000;           // conectare si raspunsuri scurte
+    public static final int TRANSFER_TIMEOUT_MS = 10000; // PUT asteapta si COMMIT-ul nodului la coordonator
+
+    // readTimeoutMs este timpul maxim de asteptare la o citire, nu durata intregului transfer
+    public static Socket connect(String host, int port, int readTimeoutMs) throws IOException {
+        Socket s = new Socket();
+        try {
+            s.connect(new InetSocketAddress(host, port), TIMEOUT_MS);
+            s.setSoTimeout(readTimeoutMs);
+            return s;
+        } catch (IOException e) {
+            s.close();
+            throw e;
+        }
+    }
+
+    // trimite o cerere fara continut si intoarce antetul raspunsului
+    public static String[] ask(String host, int port, String request) throws IOException {
+        try (Socket s = connect(host, port, TIMEOUT_MS);
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            writeHeader(out, request);
+            return readHeader(in);
+        }
+    }
 
     // writeUTF scrie lungimea inaintea textului, deci se stie unde se termina antetul
     public static void writeHeader(DataOutputStream out, String header) throws IOException {
@@ -26,7 +58,12 @@ public class Protocol {
     }
 
     public static String[] readHeader(DataInputStream in) throws IOException {
-        return in.readUTF().split(" ");
+        return in.readUTF().split(" ", -1); // -1 pastreaza si spatiile de la sfarsitul numelui
+    }
+
+    // reface textul care incepe la campul from, cu tot cu spatii
+    public static String rest(String[] header, int from) {
+        return String.join(" ", Arrays.copyOfRange(header, from, header.length));
     }
 
     // salveaza exact size octeti in target si intoarce checksum-ul SHA-256

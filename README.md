@@ -30,15 +30,19 @@ Fiecare proces ruleaza in terminalul lui. Nodurile (cate un terminal pentru fiec
 Clientul (o comanda pe rulare):
 
     java -cp target/classes ro.ubm.sd.client.Client nodes
-    java -cp target/classes ro.ubm.sd.client.Client put n1 fisier
-    java -cp target/classes ro.ubm.sd.client.Client get n1 nume director_destinatie
+    java -cp target/classes ro.ubm.sd.client.Client put fisier
+    java -cp target/classes ro.ubm.sd.client.Client get nume director_destinatie
 
-Nodul se indica prin ID (n1), iar clientul ii afla adresa din anunturile multicast; daca nodul
-nu este auzit in 3 secunde, comanda se opreste cu eroare. Se poate da si direct ca adresa:port
-(de exemplu localhost:7001).
+Clientul gaseste coordonatorul prin multicast; daca nu il aude in 3 secunde, comanda se opreste
+cu eroare. La put, coordonatorul alege nodul (ALLOCATE), clientul trimite fisierul direct acelui
+nod (PUT), iar nodul confirma salvarea la coordonator (COMMIT). La get, coordonatorul spune pe ce
+nod este fisierul (LOCATE), iar clientul il descarca direct de acolo (GET).
 
-Comanda nodes gaseste coordonatorul prin multicast si ii cere lista nodurilor: ID, adresa, stare
-(ACTIV, SUSPECT, CAZUT), de cand tace fiecare si rolul.
+Nodurile ACTIV primesc fisierele pe rand (round-robin). Un nume existent sau un fisier peste 1 GB
+este refuzat. Dupa o incarcare intrerupta, numele se poate folosi din nou dupa 60 de secunde.
+
+Comanda nodes cere coordonatorului lista nodurilor: ID, adresa, stare
+(ACTIV, SUSPECT, CAZUT), de cand tace fiecare, cate fisiere are si rolul.
 
 ### Descoperirea nodurilor
 
@@ -65,5 +69,9 @@ continua (nodul a fost doar blocat ori mesajele s-au pierdut).
 | StorageNode | --dir | directorul in care nodul pastreaza fisierele; se creeaza daca lipseste |
 | StorageNode | --coordinator | optional; nodul porneste ca si coordonator (temporar, pana la alegerea prin Bully din Etapa 5) |
 
-Nodul ramane pornit si asculta pe portul TCP (oprire cu Ctrl+C). Fisierul exista doar pe
-nodul care l-a primit; replicarea vine intr-o etapa urmatoare.
+Nodul ramane pornit si asculta pe portul TCP (oprire cu Ctrl+C). Fisierul se
+salveaza in directorul nodului sub ID-ul lui (UUID), alaturi de UUID.meta cu numele, dimensiunea si
+checksum-ul. El exista doar pe nodul care l-a primit; replicarea vine intr-o etapa urmatoare.
+
+Coordonatorul tine lista fisierelor doar in memorie: dupa repornirea lui, fisierele raman pe disc,
+dar nu mai pot fi gasite cu get. Reconstruirea listei din fisierele .meta vine in Etapa 6.

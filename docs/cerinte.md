@@ -82,7 +82,7 @@ Fiecare comanda se ruleaza din directorul proiectului, dupa compilare (mvn -q pa
 
 | Pas | Actiunea operatorului | Comanda exacta | Ce trebuie sa se vada | Functioneaza din etapa |
 |---|---|---|---|---|
-| 1 | porneste nodurile n1, n2, n3 in terminale separate, apoi clientul | terminal 1: java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1 --coordinator; terminal 2: java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2; terminal 3: java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3; terminal 4: java -cp target/classes ro.ubm.sd.client.Client --coordinator localhost:7001 | fiecare nod ii descopera pe ceilalti; n1 este coordonator | 2 |
+| 1 | porneste nodurile n1, n2, n3 in terminale separate, apoi clientul | terminal 1: java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1 --coordinator; terminal 2: java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2; terminal 3: java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3; terminal 4: java -cp target/classes ro.ubm.sd.client.Client nodes | fiecare nod ii descopera pe ceilalti; n1 este coordonator | 2 |
 | 2 | incarca un fisier din client | put raport.pdf | ID-ul fisierului si doua noduri distincte care il detin | 2 |
 | 3 | descarca fisierul | get raport.pdf ./out/ | fisierul salvat in ./out/, cu checksum identic | 2 |
 | 4 | porneste nodul n4, fara a opri ceva | terminal 5: java -cp target/classes ro.ubm.sd.node.StorageNode --id n4 --port 7004 --dir data/n4; apoi in client: nodes | n4 apare in nodes; urmatoarele incarcari il pot folosi | 4 |
