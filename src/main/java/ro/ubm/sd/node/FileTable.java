@@ -15,10 +15,10 @@ class FileTable {
     // dupa acest timp, un nume rezervat de o incarcare esuata poate fi folosit din nou
     private static final long RESERVE_MS = 60_000;
 
-    // checksum si node sunt null pana la COMMIT
-    record Entry(UUID id, String name, long size, String checksum, String node, long reservedAt) {
+    // checksum si nodes sunt null pana la COMMIT
+    record Entry(UUID id, String name, long size, String checksum, List<String> nodes, long reservedAt) {
         boolean stored() {
-            return node != null;
+            return nodes != null;
         }
     }
 
@@ -35,14 +35,19 @@ class FileTable {
     }
 
     // intoarce false daca rezervarea nu mai exista (a expirat si numele a fost luat, sau coordonatorul a repornit)
-    synchronized boolean commit(UUID id, String node, String checksum) {
+    synchronized boolean commit(UUID id, List<String> nodes, String checksum) {
         for (Entry e : files.values()) {
             if (e.id().equals(id)) {
-                files.put(e.name(), new Entry(id, e.name(), e.size(), checksum, node, e.reservedAt()));
+                files.put(e.name(), new Entry(id, e.name(), e.size(), checksum, nodes, e.reservedAt()));
                 return true;
             }
         }
         return false;
+    }
+
+    // elibereaza numele dupa o incarcare esuata; intoarce false daca fisierul este deja stocat sau necunoscut
+    synchronized boolean abort(UUID id) {
+        return files.values().removeIf(e -> e.id().equals(id) && !e.stored());
     }
 
     // intoarce null daca fisierul nu exista sau incarcarea lui nu s-a terminat
@@ -62,6 +67,6 @@ class FileTable {
     }
 
     synchronized long count(String node) {
-        return files.values().stream().filter(e -> node.equals(e.node())).count();
+        return files.values().stream().filter(e -> e.stored() && e.nodes().contains(node)).count();
     }
 }

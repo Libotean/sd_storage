@@ -97,6 +97,7 @@ Fiecare mesaj are un antet (o linie de text); cand mesajul transporta un fisier,
 | Mesaj | De la -> catre | Continut | Raspuns |
 |---|---|---|---|
 | ALLOCATE | client -> coordonator | nume, dimensiune | NODES cu ID-ul fisierului si 2 noduri, sau ERROR |
+| ABORT | client -> coordonator | ID fisier, dupa o incarcare esuata | OK (numele este liber), sau ERROR |
 | PUT | client -> nod | ID, nume, dimensiune, checksum, nodul pentru copie + octetii fisierului | STORED sau ERROR |
 | REPLICATE | nod -> nod | ca PUT, fara nodul urmator | STORED sau ERROR |
 | COMMIT | nod -> coordonator | ID fisier, nodurile care il detin | OK |

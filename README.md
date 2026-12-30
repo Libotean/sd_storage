@@ -36,16 +36,22 @@ Clientul (o comanda pe rulare):
     java -cp target/classes ro.ubm.sd.client.Client rm nume
 
 Clientul gaseste coordonatorul prin multicast; daca nu il aude in 3 secunde, comanda se opreste
-cu eroare. La put, coordonatorul alege nodul (ALLOCATE), clientul trimite fisierul direct acelui
-nod (PUT), iar nodul confirma salvarea la coordonator (COMMIT). La get, coordonatorul spune pe ce
-nod este fisierul (LOCATE), iar clientul il descarca direct de acolo (GET).
+cu eroare. La put, coordonatorul alege doua noduri (ALLOCATE), clientul trimite fisierul direct
+primului nod (PUT), acesta il copiaza pe al doilea (REPLICATE), apoi confirma ambele copii la
+coordonator (COMMIT). La get, coordonatorul spune pe ce noduri este fisierul (LOCATE), iar clientul
+il descarca direct de la primul (GET). Daca acesta nu raspunde sau checksum-ul difera, incearca a
+doua copie.
 
-Nodurile ACTIV primesc fisierele pe rand (round-robin). Un nume existent sau un fisier peste 1 GB
-este refuzat. Dupa o incarcare intrerupta, numele se poate folosi din nou dupa 60 de secunde.
+Nodurile ACTIV primesc fisierele pe rand (round-robin): nodul la rand si urmatorul din lista. Cu mai
+putin de doua noduri ACTIV, put este refuzat. La fel pentru un nume existent sau un fisier peste 1 GB.
+
+Daca una dintre copii esueaza, clientul elibereaza numele (ABORT) si reia incarcarea cu alte noduri,
+de cel mult 3 ori. Daca clientul este oprit in timpul incarcarii, numele se poate folosi din nou dupa
+60 de secunde.
 
 Comanda ls afiseaza fisierele din tabela coordonatorului, fara sa contacteze nodurile. Comanda rm
-sterge fisierul de pe nod, apoi din tabela. Daca nodul este CAZUT, fisierul dispare din tabela si
-numele se poate refolosi, dar copia ramane pe discul nodului; curatarea ei vine in Etapa 6.
+sterge ambele copii, apoi intrarea din tabela. Daca un nod este CAZUT, fisierul dispare din tabela si
+numele se poate refolosi, dar copia lui ramane pe disc; curatarea ei nu este implementata inca.
 
 Comanda nodes cere coordonatorului lista nodurilor: ID, adresa, stare
 (ACTIV, SUSPECT, CAZUT), de cand tace fiecare, cate fisiere are si rolul.
@@ -102,9 +108,9 @@ Cu nodurile pornite:
     java -cp target/classes TestDebit.java
 
 Testul incarca in paralel 10 fisiere de 100 MB, afiseaza timpul total si debitul, apoi sterge
-fisierele. Se ruleaza o data cu un nod si o data cu trei noduri.
+fisierele. Sunt necesare cel putin doua noduri.
 
-Rezultate cu toate procesele pe acelasi calculator (3 masuratori pentru fiecare configuratie):
+Rezultate dinainte de replicare, cand un fisier avea o singura copie, cu toate procesele pe acelasi calculator (3 masuratori pentru fiecare configuratie):
 
 | Noduri | Debit (MB/s) | Media |
 |---|---|---|
@@ -128,7 +134,7 @@ trebuie deschise portul 4446/UDP si portul TCP al fiecarui nod.
 
 Nodul ramane pornit si asculta pe portul TCP (oprire cu Ctrl+C). Fisierul se
 salveaza in directorul nodului sub ID-ul lui (UUID), alaturi de UUID.meta cu numele, dimensiunea si
-checksum-ul. El exista doar pe nodul care l-a primit; replicarea vine intr-o etapa urmatoare.
+checksum-ul. Aceleasi doua fisiere exista si pe nodul cu a doua copie.
 
 Coordonatorul tine lista fisierelor doar in memorie: dupa repornirea lui, fisierele raman pe disc,
-dar nu mai pot fi gasite cu get. Reconstruirea listei din fisierele .meta vine in Etapa 6.
+dar nu mai pot fi gasite cu get. Reconstruirea listei din fisierele .meta nu este implementata inca.

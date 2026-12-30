@@ -93,6 +93,7 @@ public class StorageNode {
             try {
                 switch (h[0]) {
                     case "PUT" -> handlePut(h, in, out, dir);
+                    case "REPLICATE" -> handleReplicate(h, in, out, dir);
                     case "GET" -> handleGet(h, out, dir);
                     case "DELETE" -> handleDelete(h, out, dir);
                     case "ELECTION" -> {
@@ -104,7 +105,7 @@ public class StorageNode {
                         election.onCoordinator(h[1]);
                         Protocol.writeHeader(out, "ACK");
                     }
-                    case "STATUS", "ALLOCATE", "COMMIT", "LOCATE", "LIST", "REMOVE" -> {
+                    case "STATUS", "ALLOCATE", "ABORT", "COMMIT", "LOCATE", "LIST", "REMOVE" -> {
                         if (!election.isLeader()) {
                             Protocol.writeHeader(out, "ERROR nu sunt coordonator");
                             return;
@@ -112,6 +113,7 @@ public class StorageNode {
                         switch (h[0]) {
                             case "STATUS" -> handleStatus(out, ownAddress);
                             case "ALLOCATE" -> handleAllocate(h, out, ownAddress);
+                            case "ABORT" -> handleAbort(h, out);
                             case "COMMIT" -> handleCommit(h, out);
                             case "LOCATE" -> handleLocate(h, out, ownAddress);
                             case "LIST" -> handleList(out);
@@ -144,7 +146,7 @@ public class StorageNode {
         for (String row : rows) Protocol.writeHeader(out, row);
     }
 
-    // ALLOCATE <dimensiune> <nume>  ->  NODES <id fisier> <nod> <adresa> <port>, sau ERROR <motiv>
+    // ALLOCATE <dimensiune> <nume>  ->  NODES <id fisier> <nod> <adresa> <port> <nodul copiei>, sau ERROR <motiv>
     private static void handleAllocate(String[] h, DataOutputStream out, String ownAddress) throws IOException {
         long size = Long.parseLong(h[1]);
         String name = Protocol.rest(h, 2);
@@ -156,25 +158,33 @@ public class StorageNode {
             Protocol.writeHeader(out, "ERROR fisierul depaseste 1 GB");
             return;
         }
+        List<String> active = activeNodes();
+        if (active.size() < 2) {
+            Protocol.writeHeader(out, "ERROR sunt necesare doua noduri ACTIV pentru cele doua copii");
+            return;
+        }
         UUID fileId = files.reserve(name, size);
         if (fileId == null) {
             Protocol.writeHeader(out, "ERROR numele exista deja sau este in curs de incarcare");
             return;
         }
-        String node = pickNode();
-        Protocol.writeHeader(out, "NODES " + fileId + " " + node + " " + address(node, ownAddress));
-        log("alocat " + name + " -> " + node);
+        // round-robin: nodul la rand si urmatorul din lista, deci doua noduri distincte
+        int turn = Math.floorMod(next.getAndIncrement(), active.size());
+        String first = active.get(turn);
+        String second = active.get((turn + 1) % active.size());
+        Protocol.writeHeader(out, "NODES " + fileId + " " + first + " " + address(first, ownAddress) + " " + second);
+        log("alocat " + name + " -> " + first + ", " + second);
     }
 
-    // round-robin: nodurile ACTIV, in ordinea ID-ului, pe rand; coordonatorul este si el nod de stocare
-    private static String pickNode() {
+    // nodurile ACTIV, in ordinea ID-ului; coordonatorul este si el nod de stocare
+    private static List<String> activeNodes() {
         List<String> active = new ArrayList<>();
         active.add(id);
         for (Discovery.Member m : discovery.members().values()) {
             if (m.state() == Discovery.State.ACTIV) active.add(m.id());
         }
         Collections.sort(active);
-        return active.get(Math.floorMod(next.getAndIncrement(), active.size()));
+        return active;
     }
 
     // intoarce "<adresa> <port>"; members() nu contine coordonatorul
@@ -184,61 +194,92 @@ public class StorageNode {
         return m.address().getHostAddress() + " " + m.port();
     }
 
-    // COMMIT <id fisier> <nod> <sha256>  ->  OK sau ERROR <motiv>
+    // ABORT <id fisier>  ->  OK sau ERROR <motiv>
+    private static void handleAbort(String[] h, DataOutputStream out) throws IOException {
+        boolean ok = files.abort(UUID.fromString(h[1]));
+        Protocol.writeHeader(out, ok ? "OK" : "ERROR fisier deja stocat sau necunoscut");
+    }
+
+    // COMMIT <id fisier> <nod> <nodul copiei> <sha256>  ->  OK sau ERROR <motiv>
     private static void handleCommit(String[] h, DataOutputStream out) throws IOException {
-        boolean ok = files.commit(UUID.fromString(h[1]), h[2], h[3]);
+        boolean ok = files.commit(UUID.fromString(h[1]), List.of(h[2], h[3]), h[4]);
         Protocol.writeHeader(out, ok ? "OK" : "ERROR fisier necunoscut");
     }
 
-    // LOCATE <nume>  ->  LOCATIONS <id fisier> <nod> <adresa> <port>, NOT_FOUND sau ERROR <motiv>
+    // LOCATE <nume>  ->  LOCATIONS <id fisier> + <nod> <adresa> <port> pentru fiecare copie, NOT_FOUND sau ERROR <motiv>
     private static void handleLocate(String[] h, DataOutputStream out, String ownAddress) throws IOException {
         FileTable.Entry e = files.find(Protocol.rest(h, 1));
         if (e == null) {
             Protocol.writeHeader(out, "NOT_FOUND");
             return;
         }
-        Discovery.Member m = discovery.members().get(e.node());
-        if (m != null && m.state() == Discovery.State.CAZUT) {
-            Protocol.writeHeader(out, "ERROR fisierul este pe " + e.node() + ", care este CAZUT");
+        String active = "";
+        String suspect = ""; // un nod SUSPECT se incearca ultimul
+        for (String node : e.nodes()) {
+            Discovery.State state = state(node);
+            if (state == Discovery.State.CAZUT) continue;
+            String location = " " + node + " " + address(node, ownAddress);
+            if (state == Discovery.State.ACTIV) active += location;
+            else suspect += location;
+        }
+        if (active.isEmpty() && suspect.isEmpty()) {
+            Protocol.writeHeader(out, "ERROR ambele noduri cu fisierul sunt CAZUT: " + String.join(", ", e.nodes()));
             return;
         }
-        Protocol.writeHeader(out, "LOCATIONS " + e.id() + " " + e.node() + " " + address(e.node(), ownAddress));
+        Protocol.writeHeader(out, "LOCATIONS " + e.id() + active + suspect);
     }
 
-    // LIST  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <nod> <nume>
+    // members() nu contine coordonatorul, care este mereu ACTIV pentru el insusi
+    private static Discovery.State state(String node) {
+        return node.equals(id) ? Discovery.State.ACTIV : discovery.members().get(node).state();
+    }
+
+    // LIST  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <noduri> <nume>; nodurile sunt despartite prin virgula
     private static void handleList(DataOutputStream out) throws IOException {
         List<FileTable.Entry> list = files.list();
         Protocol.writeHeader(out, "FILES " + list.size());
         for (FileTable.Entry e : list) {
-            Protocol.writeHeader(out, e.id() + " " + e.size() + " " + e.node() + " " + e.name());
+            Protocol.writeHeader(out, e.id() + " " + e.size() + " " + String.join(",", e.nodes()) + " " + e.name());
         }
     }
 
-    // REMOVE <nume>  ->  REMOVED <nod> <STERS sau CAZUT>, NOT_FOUND sau ERROR <motiv>
+    // REMOVE <nume>  ->  REMOVED + <nod> <STERS sau CAZUT> pentru fiecare copie, NOT_FOUND sau ERROR <motiv>
     private static void handleRemove(String[] h, DataOutputStream out, Path dir) throws IOException {
         FileTable.Entry e = files.find(Protocol.rest(h, 1));
         if (e == null) {
             Protocol.writeHeader(out, "NOT_FOUND");
             return;
         }
-        Discovery.Member m = discovery.members().get(e.node()); // null daca fisierul este pe coordonator
-        boolean down = m != null && m.state() == Discovery.State.CAZUT;
-        try {
-            if (m == null) {
-                deleteLocal(e.id(), dir);
-            } else if (!down) {
-                String[] r = Protocol.ask(m.address().getHostAddress(), m.port(), "DELETE " + e.id(), Protocol.TIMEOUT_MS);
-                // NOT_FOUND inseamna ca fisierul a fost deja sters de pe nod
-                if (!r[0].equals("DELETED") && !r[0].equals("NOT_FOUND")) throw new IOException(Protocol.rest(r, 0));
+        String result = "";
+        for (String node : e.nodes()) {
+            if (state(node) == Discovery.State.CAZUT) {
+                result += " " + node + " CAZUT";
+                continue;
             }
-        } catch (IOException ex) {
-            log("stergere esuata pentru " + e.name() + " pe " + e.node() + ": " + ex.getMessage());
-            Protocol.writeHeader(out, "ERROR stergerea de pe " + e.node() + " a esuat, incearca din nou");
+            try {
+                deleteFrom(node, e.id(), dir);
+            } catch (IOException ex) {
+                log("stergere esuata pentru " + e.name() + " pe " + node + ": " + ex.getMessage());
+                Protocol.writeHeader(out, "ERROR stergerea de pe " + node + " a esuat, incearca din nou");
+                return;
+            }
+            result += " " + node + " STERS";
+        }
+        files.remove(e); // abia dupa stergerea de pe noduri, ca o stergere esuata sa poata fi repetata
+        log("sters " + e.name() + ":" + result);
+        Protocol.writeHeader(out, "REMOVED" + result);
+    }
+
+    // sterge copia de pe nodul dat, care poate fi chiar nodul curent
+    private static void deleteFrom(String node, UUID fileId, Path dir) throws IOException {
+        if (node.equals(id)) {
+            deleteLocal(fileId, dir);
             return;
         }
-        files.remove(e); // abia dupa stergerea de pe nod, ca o stergere esuata sa poata fi repetata
-        log("sters " + e.name() + (down ? " doar din tabela, " + e.node() + " este CAZUT" : " de pe " + e.node()));
-        Protocol.writeHeader(out, "REMOVED " + e.node() + (down ? " CAZUT" : " STERS"));
+        Discovery.Member m = discovery.members().get(node);
+        String[] r = Protocol.ask(m.address().getHostAddress(), m.port(), "DELETE " + fileId, Protocol.TIMEOUT_MS);
+        // NOT_FOUND inseamna ca fisierul a fost deja sters de pe nod
+        if (!r[0].equals("DELETED") && !r[0].equals("NOT_FOUND")) throw new IOException(Protocol.rest(r, 0));
     }
 
     // DELETE <id fisier>  ->  DELETED sau NOT_FOUND
@@ -255,32 +296,31 @@ public class StorageNode {
         return Files.deleteIfExists(dir.resolve(fileId.toString()));
     }
 
-    // PUT <id> <dimensiune> <sha256> <nume> + octeti  ->  STORED <sha256> sau ERROR <motiv>
+    // PUT <id> <dimensiune> <sha256> <nodul copiei> <nume> + octeti  ->  STORED <sha256> sau ERROR <motiv>
     private static void handlePut(String[] h, DataInputStream in, DataOutputStream out, Path dir) throws IOException {
         UUID fileId = UUID.fromString(h[1]);
         long size = Long.parseLong(h[2]);
-        String expected = h[3];
-        String name = Protocol.rest(h, 4);
-        Path file = dir.resolve(fileId.toString());
-        Path meta = dir.resolve(fileId + ".meta");
-        Path tmp = dir.resolve(fileId + ".part");
-        try {
-            String actual = Protocol.receiveBytes(in, size, tmp);
-            if (!actual.equals(expected)) {
-                Protocol.writeHeader(out, "ERROR checksum diferit");
-                return;
-            }
-            Files.move(tmp, file, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
-        } finally {
-            Files.deleteIfExists(tmp); // ramane doar daca transferul a esuat
+        String checksum = h[3];
+        String second = h[4];
+        String name = Protocol.rest(h, 5);
+        if (!receive(fileId, size, checksum, name, in, dir)) {
+            Protocol.writeHeader(out, "ERROR checksum diferit");
+            return;
         }
-        writeMeta(meta, fileId, name, size, expected);
+        try {
+            replicate(fileId, size, checksum, name, second, dir);
+        } catch (IOException e) {
+            deleteLocal(fileId, dir); // un fisier are doua copii sau niciuna
+            log("copia lui " + name + " pe " + second + " a esuat: " + e.getMessage());
+            Protocol.writeHeader(out, "ERROR copia pe " + second + " a esuat");
+            return;
+        }
 
         boolean accepted;
         try {
-            accepted = commit(fileId, expected);
+            accepted = commit(fileId, second, checksum);
         } catch (IOException e) {
-            // COMMIT poate fi inregistrat chiar daca raspunsul s-a pierdut, deci fisierul nu se sterge
+            // COMMIT poate fi inregistrat chiar daca raspunsul s-a pierdut, deci copiile nu se sterg
             log("COMMIT fara raspuns pentru " + name + ": " + e.getMessage());
             Protocol.writeHeader(out, "ERROR coordonatorul nu a confirmat fisierul");
             return;
@@ -288,20 +328,65 @@ public class StorageNode {
         if (!accepted) {
             deleteLocal(fileId, dir);
             Protocol.writeHeader(out, "ERROR coordonatorul a refuzat fisierul");
+            deleteFrom(second, fileId, dir);
             return;
         }
-        log("primit " + name + " (" + size + " octeti), ID " + fileId);
-        Protocol.writeHeader(out, "STORED " + expected);
+        log("primit " + name + " (" + size + " octeti), copie pe " + second + ", ID " + fileId);
+        Protocol.writeHeader(out, "STORED " + checksum);
     }
 
-    // anunta coordonatorul ca fisierul este salvat; intoarce false daca acesta il refuza
-    private static boolean commit(UUID fileId, String checksum) throws IOException {
-        if (election.isLeader()) return files.commit(fileId, id, checksum);
+    // REPLICATE <id> <dimensiune> <sha256> <nume> + octeti  ->  STORED <sha256> sau ERROR <motiv>
+    private static void handleReplicate(String[] h, DataInputStream in, DataOutputStream out, Path dir) throws IOException {
+        UUID fileId = UUID.fromString(h[1]);
+        String name = Protocol.rest(h, 4);
+        if (!receive(fileId, Long.parseLong(h[2]), h[3], name, in, dir)) {
+            Protocol.writeHeader(out, "ERROR checksum diferit");
+            return;
+        }
+        log("primit copia lui " + name + ", ID " + fileId);
+        Protocol.writeHeader(out, "STORED " + h[3]);
+    }
+
+    // salveaza fisierul si .meta; intoarce false daca octetii primiti nu au checksum-ul asteptat
+    private static boolean receive(UUID fileId, long size, String checksum, String name, DataInputStream in, Path dir)
+            throws IOException {
+        Path tmp = dir.resolve(fileId + ".part");
+        try {
+            if (!Protocol.receiveBytes(in, size, tmp).equals(checksum)) return false;
+            Files.move(tmp, dir.resolve(fileId.toString()), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+        } finally {
+            Files.deleteIfExists(tmp); // ramane doar daca transferul a esuat
+        }
+        writeMeta(dir.resolve(fileId + ".meta"), fileId, name, size, checksum);
+        return true;
+    }
+
+    // trimite fisierul salvat local nodului care tine a doua copie
+    private static void replicate(UUID fileId, long size, String checksum, String name, String second, Path dir)
+            throws IOException {
+        Discovery.Member m = discovery.members().get(second);
+        if (m == null) throw new IOException("nod necunoscut");
+        try (Socket s = Protocol.connect(m.address().getHostAddress(), m.port(), Protocol.TRANSFER_TIMEOUT_MS);
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            Protocol.writeHeader(out, "REPLICATE " + fileId + " " + size + " " + checksum + " " + name);
+            try (InputStream data = Files.newInputStream(dir.resolve(fileId.toString()))) {
+                data.transferTo(out);
+            }
+            out.flush();
+            String[] r = Protocol.readHeader(in);
+            if (!r[0].equals("STORED")) throw new IOException(Protocol.rest(r, 0));
+        }
+    }
+
+    // anunta coordonatorul ca ambele copii sunt salvate; intoarce false daca acesta refuza fisierul
+    private static boolean commit(UUID fileId, String second, String checksum) throws IOException {
+        if (election.isLeader()) return files.commit(fileId, List.of(id, second), checksum);
         String leader = election.leader();
         Discovery.Member m = leader == null ? null : discovery.members().get(leader);
         if (m == null) throw new IOException("niciun coordonator cunoscut");
         String[] h = Protocol.ask(m.address().getHostAddress(), m.port(),
-                "COMMIT " + fileId + " " + id + " " + checksum, Protocol.TIMEOUT_MS);
+                "COMMIT " + fileId + " " + id + " " + second + " " + checksum, Protocol.TIMEOUT_MS);
         return h[0].equals("OK");
     }
 
