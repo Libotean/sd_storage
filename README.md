@@ -32,6 +32,8 @@ Clientul (o comanda pe rulare):
     java -cp target/classes ro.ubm.sd.client.Client nodes
     java -cp target/classes ro.ubm.sd.client.Client put fisier
     java -cp target/classes ro.ubm.sd.client.Client get nume director_destinatie
+    java -cp target/classes ro.ubm.sd.client.Client ls
+    java -cp target/classes ro.ubm.sd.client.Client rm nume
 
 Clientul gaseste coordonatorul prin multicast; daca nu il aude in 3 secunde, comanda se opreste
 cu eroare. La put, coordonatorul alege nodul (ALLOCATE), clientul trimite fisierul direct acelui
@@ -40,6 +42,10 @@ nod este fisierul (LOCATE), iar clientul il descarca direct de acolo (GET).
 
 Nodurile ACTIV primesc fisierele pe rand (round-robin). Un nume existent sau un fisier peste 1 GB
 este refuzat. Dupa o incarcare intrerupta, numele se poate folosi din nou dupa 60 de secunde.
+
+Comanda ls afiseaza fisierele din tabela coordonatorului, fara sa contacteze nodurile. Comanda rm
+sterge fisierul de pe nod, apoi din tabela. Daca nodul este CAZUT, fisierul dispare din tabela si
+numele se poate refolosi, dar copia ramane pe discul nodului; curatarea ei vine in Etapa 6.
 
 Comanda nodes cere coordonatorului lista nodurilor: ID, adresa, stare
 (ACTIV, SUSPECT, CAZUT), de cand tace fiecare, cate fisiere are si rolul.

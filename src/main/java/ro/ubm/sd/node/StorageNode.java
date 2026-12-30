@@ -85,7 +85,8 @@ public class StorageNode {
                 switch (h[0]) {
                     case "PUT" -> handlePut(h, in, out, dir);
                     case "GET" -> handleGet(h, out, dir);
-                    case "STATUS", "ALLOCATE", "COMMIT", "LOCATE" -> {
+                    case "DELETE" -> handleDelete(h, out, dir);
+                    case "STATUS", "ALLOCATE", "COMMIT", "LOCATE", "LIST", "REMOVE" -> {
                         if (!coordinator) {
                             Protocol.writeHeader(out, "ERROR nu sunt coordonator");
                             return;
@@ -95,6 +96,8 @@ public class StorageNode {
                             case "ALLOCATE" -> handleAllocate(h, out, ownAddress);
                             case "COMMIT" -> handleCommit(h, out);
                             case "LOCATE" -> handleLocate(h, out, ownAddress);
+                            case "LIST" -> handleList(out);
+                            case "REMOVE" -> handleRemove(h, out, dir);
                         }
                     }
                     default -> Protocol.writeHeader(out, "ERROR comanda necunoscuta");
@@ -184,6 +187,56 @@ public class StorageNode {
         Protocol.writeHeader(out, "LOCATIONS " + e.id() + " " + e.node() + " " + address(e.node(), ownAddress));
     }
 
+    // LIST  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <nod> <nume>
+    private static void handleList(DataOutputStream out) throws IOException {
+        List<FileTable.Entry> list = files.list();
+        Protocol.writeHeader(out, "FILES " + list.size());
+        for (FileTable.Entry e : list) {
+            Protocol.writeHeader(out, e.id() + " " + e.size() + " " + e.node() + " " + e.name());
+        }
+    }
+
+    // REMOVE <nume>  ->  REMOVED <nod> <STERS sau CAZUT>, NOT_FOUND sau ERROR <motiv>
+    private static void handleRemove(String[] h, DataOutputStream out, Path dir) throws IOException {
+        FileTable.Entry e = files.find(Protocol.rest(h, 1));
+        if (e == null) {
+            Protocol.writeHeader(out, "NOT_FOUND");
+            return;
+        }
+        Discovery.Member m = discovery.members().get(e.node()); // null daca fisierul este pe coordonator
+        boolean down = m != null && m.state() == Discovery.State.CAZUT;
+        try {
+            if (m == null) {
+                deleteLocal(e.id(), dir);
+            } else if (!down) {
+                String[] r = Protocol.ask(m.address().getHostAddress(), m.port(), "DELETE " + e.id(), Protocol.TIMEOUT_MS);
+                // NOT_FOUND inseamna ca fisierul a fost deja sters de pe nod
+                if (!r[0].equals("DELETED") && !r[0].equals("NOT_FOUND")) throw new IOException(Protocol.rest(r, 0));
+            }
+        } catch (IOException ex) {
+            log("stergere esuata pentru " + e.name() + " pe " + e.node() + ": " + ex.getMessage());
+            Protocol.writeHeader(out, "ERROR stergerea de pe " + e.node() + " a esuat, incearca din nou");
+            return;
+        }
+        files.remove(e); // abia dupa stergerea de pe nod, ca o stergere esuata sa poata fi repetata
+        log("sters " + e.name() + (down ? " doar din tabela, " + e.node() + " este CAZUT" : " de pe " + e.node()));
+        Protocol.writeHeader(out, "REMOVED " + e.node() + (down ? " CAZUT" : " STERS"));
+    }
+
+    // DELETE <id fisier>  ->  DELETED sau NOT_FOUND
+    private static void handleDelete(String[] h, DataOutputStream out, Path dir) throws IOException {
+        UUID fileId = UUID.fromString(h[1]);
+        boolean found = deleteLocal(fileId, dir);
+        if (found) log("sters de pe disc " + fileId);
+        Protocol.writeHeader(out, found ? "DELETED" : "NOT_FOUND");
+    }
+
+    // .meta se sterge primul: un .meta ramas singur ar indica un fisier care nu mai exista
+    private static boolean deleteLocal(UUID fileId, Path dir) throws IOException {
+        Files.deleteIfExists(dir.resolve(fileId + ".meta"));
+        return Files.deleteIfExists(dir.resolve(fileId.toString()));
+    }
+
     // PUT <id> <dimensiune> <sha256> <nume> + octeti  ->  STORED <sha256> sau ERROR <motiv>
     private static void handlePut(String[] h, DataInputStream in, DataOutputStream out, Path dir) throws IOException {
         UUID fileId = UUID.fromString(h[1]);
@@ -215,8 +268,7 @@ public class StorageNode {
             return;
         }
         if (!accepted) {
-            Files.deleteIfExists(meta);
-            Files.deleteIfExists(file);
+            deleteLocal(fileId, dir);
             Protocol.writeHeader(out, "ERROR coordonatorul a refuzat fisierul");
             return;
         }
@@ -230,7 +282,7 @@ public class StorageNode {
         for (Discovery.Member m : discovery.members().values()) {
             if (m.coordinator() && m.state() != Discovery.State.CAZUT) {
                 String[] h = Protocol.ask(m.address().getHostAddress(), m.port(),
-                        "COMMIT " + fileId + " " + id + " " + checksum);
+                        "COMMIT " + fileId + " " + id + " " + checksum, Protocol.TIMEOUT_MS);
                 return h[0].equals("OK");
             }
         }

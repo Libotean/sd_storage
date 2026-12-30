@@ -1,6 +1,8 @@
 package ro.ubm.sd.node;
 
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 
@@ -47,6 +49,16 @@ class FileTable {
     synchronized Entry find(String name) {
         Entry e = files.get(name);
         return e != null && e.stored() ? e : null;
+    }
+
+    // fisierele stocate, in ordinea numelui
+    synchronized List<Entry> list() {
+        return files.values().stream().filter(Entry::stored).sorted(Comparator.comparing(Entry::name)).toList();
+    }
+
+    // sterge doar intrarea primita; un fisier nou incarcat intre timp cu acelasi nume ramane
+    synchronized void remove(Entry e) {
+        files.remove(e.name(), e);
     }
 
     synchronized long count(String node) {

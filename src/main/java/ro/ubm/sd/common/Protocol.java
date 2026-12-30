@@ -26,7 +26,7 @@ import java.util.HexFormat;
 public class Protocol {
     public static final long MAX_SIZE = 1024L * 1024 * 1024; // 1 GB (cerinte.md)
     public static final int TIMEOUT_MS = 3000;           // conectare si raspunsuri scurte
-    public static final int TRANSFER_TIMEOUT_MS = 10000; // PUT asteapta si COMMIT-ul nodului la coordonator
+    public static final int TRANSFER_TIMEOUT_MS = 10000; // si pentru cererile care asteapta un al treilea proces
 
     // readTimeoutMs este timpul maxim de asteptare la o citire, nu durata intregului transfer
     public static Socket connect(String host, int port, int readTimeoutMs) throws IOException {
@@ -42,8 +42,8 @@ public class Protocol {
     }
 
     // trimite o cerere fara continut si intoarce antetul raspunsului
-    public static String[] ask(String host, int port, String request) throws IOException {
-        try (Socket s = connect(host, port, TIMEOUT_MS);
+    public static String[] ask(String host, int port, String request, int readTimeoutMs) throws IOException {
+        try (Socket s = connect(host, port, readTimeoutMs);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
             writeHeader(out, request);

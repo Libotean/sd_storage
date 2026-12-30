@@ -27,6 +27,11 @@ public class Client {
                     if (args.length != 3) usage("get <nume> <director destinatie>");
                     get(args[1], Path.of(args[2]));
                 }
+                case "ls" -> ls();
+                case "rm" -> {
+                    if (args.length != 2) usage("rm <nume>");
+                    rm(args[1]);
+                }
                 case "nodes" -> nodes();
                 default -> usage("comanda necunoscuta: " + args[0]);
             }
@@ -53,9 +58,10 @@ public class Client {
     }
 
     // trimite cererea coordonatorului; orice alt raspuns decat expected este o eroare
-    private static String[] askCoordinator(String request, String expected) throws IOException, InterruptedException {
+    private static String[] askCoordinator(String request, String expected, int timeoutMs)
+            throws IOException, InterruptedException {
         Discovery.Member c = findCoordinator();
-        String[] h = Protocol.ask(c.address().getHostAddress(), c.port(), request);
+        String[] h = Protocol.ask(c.address().getHostAddress(), c.port(), request, timeoutMs);
         check(h, expected);
         return h;
     }
@@ -82,7 +88,7 @@ public class Client {
         long size = Files.size(file);
         String sha = Protocol.checksum(file); // checksum-ul se trimite in antet, inaintea continutului
         // NODES <id fisier> <nod> <adresa> <port>
-        String[] a = askCoordinator("ALLOCATE " + size + " " + name, "NODES");
+        String[] a = askCoordinator("ALLOCATE " + size + " " + name, "NODES", Protocol.TIMEOUT_MS);
         try (Socket s = Protocol.connect(a[3], Integer.parseInt(a[4]), Protocol.TRANSFER_TIMEOUT_MS);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
@@ -99,7 +105,7 @@ public class Client {
     // coordonatorul spune unde este fisierul (LOCATE), apoi fisierul se descarca direct de la nod (GET)
     private static void get(String name, Path destDir) throws IOException, InterruptedException {
         // LOCATIONS <id fisier> <nod> <adresa> <port>
-        String[] a = askCoordinator("LOCATE " + name, "LOCATIONS");
+        String[] a = askCoordinator("LOCATE " + name, "LOCATIONS", Protocol.TIMEOUT_MS);
         try (Socket s = Protocol.connect(a[3], Integer.parseInt(a[4]), Protocol.TRANSFER_TIMEOUT_MS);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
@@ -118,10 +124,43 @@ public class Client {
         }
     }
 
+    // LIST  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <nod> <nume>
+    private static void ls() throws IOException, InterruptedException {
+        Discovery.Member c = findCoordinator();
+        try (Socket s = Protocol.connect(c.address().getHostAddress(), c.port(), Protocol.TIMEOUT_MS);
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            Protocol.writeHeader(out, "LIST");
+            String[] h = Protocol.readHeader(in);
+            check(h, "FILES");
+            int count = Integer.parseInt(h[1]);
+            if (count == 0) {
+                System.out.println("niciun fisier stocat");
+                return;
+            }
+            System.out.printf("%-30s %12s  %-6s %s%n", "nume", "dimensiune", "nod", "ID");
+            for (int i = 0; i < count; i++) {
+                String[] f = Protocol.readHeader(in);
+                System.out.printf("%-30s %12s  %-6s %s%n", Protocol.rest(f, 3), f[1], f[2], f[0]);
+            }
+        }
+    }
+
+    // REMOVE <nume>  ->  REMOVED <nod> <STERS sau CAZUT>
+    private static void rm(String name) throws IOException, InterruptedException {
+        String[] h = askCoordinator("REMOVE " + name, "REMOVED",
+                Protocol.TRANSFER_TIMEOUT_MS); // coordonatorul asteapta la randul lui raspunsul nodului
+        System.out.println(h[2].equals("CAZUT")
+                ? "sters " + name + " din lista; " + h[1] + " este CAZUT, deci copia ramane pe discul lui"
+                : "sters " + name + " de pe " + h[1]);
+    }
+
     private static void usage(String eroare) {
         System.err.println("Eroare: " + eroare);
         System.err.println("Utilizare: Client put fisier");
         System.err.println("           Client get nume director_destinatie");
+        System.err.println("           Client ls");
+        System.err.println("           Client rm nume");
         System.err.println("           Client nodes");
         System.exit(1);
     }
