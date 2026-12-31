@@ -7,9 +7,9 @@
 | Incarcare | put raport.pdf | 1. clientul cere coordonatorului doua noduri active, distincte; 2. trimite fisierul primului nod; 3. primul nod il copiaza pe al doilea; 4. dupa ambele confirmari, coordonatorul inregistreaza metadatele | ID-ul fisierului si cele doua noduri | mai putin de 2 noduri active: refuz, nimic stocat · fisier local inexistent · nume deja existent: refuz · fisier peste 1 GB: refuz · o copie esuata: se alege alt nod |
 | Descarcare | get raport.pdf ./out/ | 1. clientul cere coordonatorului locatiile copiilor; 2. descarca de la primul nod; 3. verifica checksum-ul | fisierul salvat local, cu checksum verificat | fisier necunoscut · primul nod nu raspunde sau checksum gresit: incearca a doua copie · nicio copie accesibila: eroare explicita |
 | Listare | ls | 1. clientul cere coordonatorului lista fisierelor; 2. coordonatorul raspunde din tabela de metadate, fara sa contacteze nodurile | tabel cu nume, dimensiune, ID si nodurile care detin fiecare copie | coordonator inaccesibil: eroare explicita · niciun fisier: mesajul "niciun fisier stocat" |
-| Stergere | rm raport.pdf | 1. clientul cere coordonatorului stergerea dupa nume; 2. coordonatorul gaseste ID-ul si trimite stergerea fiecarui nod activ care detine o copie; 3. nodurile sterg fisierul si confirma; 4. coordonatorul elimina metadatele | confirmarea stergerii si lista copiilor sterse | fisier necunoscut: NOT_FOUND · un nod cu o copie e cazut: stergerea reuseste pe nodurile active, metadatele se elimina; la revenire nodul raporteaza ce detine, coordonatorul vede un ID necunoscut si ii cere sa-l stearga · coordonator inaccesibil: eroare explicita |
+| Stergere | rm raport.pdf | 1. clientul cere coordonatorului stergerea dupa nume; 2. coordonatorul gaseste ID-ul si trimite stergerea fiecarui nod activ care detine o copie; 3. nodurile sterg fisierul si confirma; 4. coordonatorul elimina metadatele | confirmarea stergerii si lista copiilor sterse | fisier necunoscut: NOT_FOUND · un nod cu o copie e cazut: stergerea reuseste pe nodurile active, metadatele se elimina; nodurile pornite noteaza ID-ul sters; la revenire nodul raporteaza ce detine, iar coordonatorul ii cere sa stearga fisierele notate ca sterse · coordonator inaccesibil: eroare explicita |
 | Starea sistemului | nodes | 1. clientul cere coordonatorului lista nodurilor; 2. coordonatorul raspunde din tabela de noduri | pentru fiecare nod: ID, adresa:port, stare (ACTIV/SUSPECT/CAZUT), vechimea ultimului heartbeat, numarul de fisiere; coordonatorul este marcat | coordonator inaccesibil: eroare explicita |
-| Adaugarea unui nod (la rulare) | java ... StorageNode --id n4 --port 7004 --dir data/n4 | 1. n4 porneste si isi creeaza directorul; 2. se anunta prin UDP multicast (ID, adresa, port); 3. coordonatorul si celelalte noduri il adauga in lista lor cu starea ACTIV; 4. n4 raporteaza coordonatorului fisierele din directorul lui; 5. n4 incepe sa trimita heartbeat | n4 apare in nodes; urmatoarele incarcari il pot alege | ID deja folosit de un nod activ: n4 este refuzat si se opreste cu mesaj · port ocupat: n4 se opreste la pornire cu mesaj · fisiere necunoscute in raport (nod care revine): coordonatorul cere stergerea lor |
+| Adaugarea unui nod (la rulare) | java ... StorageNode --id n4 --port 7004 --dir data/n4 | 1. n4 porneste si isi creeaza directorul; 2. se anunta prin UDP multicast (ID, adresa, port); 3. coordonatorul si celelalte noduri il adauga in lista lor cu starea ACTIV; 4. n4 raporteaza coordonatorului fisierele din directorul lui; 5. n4 incepe sa trimita heartbeat | n4 apare in nodes; urmatoarele incarcari il pot alege | ID deja folosit de un nod activ: n4 este refuzat si se opreste cu mesaj · port ocupat: n4 se opreste la pornire cu mesaj · fisiere sterse intre timp (nod care revine): coordonatorul cere stergerea lor; un fisier necunoscut care nu este notat ca sters se adauga in tabela, pentru ca un coordonator abia pornit nu cunoaste inca toate fisierele |
 
 ### Decizii de proiectare
 
@@ -48,6 +48,8 @@ Fiecare copie ocupa doua fisiere in directorul nodului:
 
 - data/n2/UUID: continutul fisierului;
 - data/n2/UUID.meta: ID, nume, dimensiune si checksum, in format text cheie=valoare.
+
+In plus, data/n2/sterse.txt contine ID-urile fisierelor sterse, cate unul pe rand.
 
 Fisierul .meta permite reconstruirea metadatelor (Etapa 6): daca coordonatorul cade, noul coordonator cere fiecarui nod lista fisierelor detinute. Din fisierele .meta reface numele, dimensiunea si checksum-ul, iar locatiile copiilor sunt nodurile care au raportat fiecare UUID.
 
@@ -105,8 +107,8 @@ Fiecare mesaj are un antet (o linie de text); cand mesajul transporta un fisier,
 | GET | client -> nod | ID fisier | antet cu dimensiunea + octetii, sau NOT_FOUND |
 | LIST | client -> coordonator | nimic | FILES cu lista fisierelor (nume, dimensiune, ID, nodurile cu copii); lista poate fi goala |
 | REMOVE | client -> coordonator | nume | REMOVED cu nodurile de pe care s-a sters, sau NOT_FOUND |
-| DELETE | coordonator -> nod | ID fisier | DELETED sau NOT_FOUND (nodul sterge continutul si fisierul .meta) |
-| INVENTORY | coordonator -> nod | nimic | FILES cu fisierele din directorul nodului (ID, dimensiune, checksum, nume), citite din .meta |
+| DELETE | coordonator -> nod | ID fisier | DELETED sau NOT_FOUND (nodul sterge continutul si fisierul .meta si noteaza ID-ul in sterse.txt) |
+| INVENTORY | coordonator -> nod | nimic | FILES cu fisierele din directorul nodului (ID, dimensiune, checksum, nume), citite din .meta, apoi REMOVED cu ID-urile fisierelor sterse |
 | ELECTION | nod -> nodurile cu ID mai mare | ID-ul expeditorului | OK, sau nimic daca nodul este cazut |
 | COORDINATOR | noul coordonator -> nodurile cu ID mai mic | ID-ul expeditorului | ACK |
 | STATUS | client -> coordonator | nimic | NODE_LIST cu fiecare nod (ID, adresa:port, stare, ultimul heartbeat, numarul de fisiere) si ID-ul coordonatorului |

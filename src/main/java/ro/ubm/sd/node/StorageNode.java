@@ -18,12 +18,15 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.nio.file.StandardOpenOption;
 import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
 import java.util.UUID;
@@ -44,6 +47,10 @@ public class StorageNode {
     private static final AtomicInteger term = new AtomicInteger(); // de cate ori a preluat nodul rolul de coordonator
     private static volatile int rebuiltTerm = 0; // egal cu term cand tabela de fisiere este refacuta
     private static final int REBUILD_WAIT_MS = 2500; // mai mic decat Protocol.TIMEOUT_MS, ca raspunsul sa ajunga la timp
+    private static final long REREAD_MS = 30_000; // o copie in plus aparuta pe un nod pornit este gasita in acest timp
+    private static final String REMOVED_FILE = "sterse.txt"; // ID-urile fisierelor sterse, cate unul pe rand
+
+    private record Copy(String node, UUID fileId) {}
 
     public static void main(String[] args) throws Exception {
         String dir = null;
@@ -74,6 +81,8 @@ public class StorageNode {
                 System.err.println("Eroare: ID-ul " + id + " este folosit de alt nod pornit");
                 System.exit(1);
             }
+            cleanParts(folder);
+            loadRemoved(folder);
             log("pornit: port TCP " + port + ", director " + dir);
             election = new Election(id, discovery, StorageNode::log, term::incrementAndGet);
             pool.submit(() -> rebuildLoop(folder));
@@ -127,7 +136,7 @@ public class StorageNode {
                         switch (h[0]) {
                             case "STATUS" -> handleStatus(out, ownAddress);
                             case "ALLOCATE" -> handleAllocate(h, out, ownAddress);
-                            case "ABORT" -> handleAbort(h, out);
+                            case "ABORT" -> handleAbort(h, out, dir);
                             case "COMMIT" -> handleCommit(h, out);
                             case "LOCATE" -> handleLocate(h, out, ownAddress);
                             case "LIST" -> handleList(out);
@@ -155,27 +164,32 @@ public class StorageNode {
         return true;
     }
 
-    // la coordonator, citeste fisierele fiecarui nod o data dupa preluarea rolului
-    // si inca o data cand un nod apare sau revine din CAZUT
+    // la coordonator, citeste fisierele fiecarui nod dupa preluarea rolului, cand un nod apare
+    // sau revine din CAZUT si apoi la fiecare REREAD_MS; copiile fisierelor sterse sunt sterse de pe noduri
     private static void rebuildLoop(Path dir) {
-        Set<String> reported = new HashSet<>(); // nodurile ale caror fisiere sunt deja in tabela
+        Map<String, Long> readAt = new HashMap<>(); // cand au fost citite ultima data fisierele fiecarui nod
         int current = 0;
         while (true) {
             boolean failed = false;
+            Set<Copy> extra = new HashSet<>(); // copii ale unor fisiere sterse
             if (election.isLeader()) {
                 int t = term.get();
                 if (t != current) {
                     files.clear();
-                    reported.clear();
-                    for (String row : localFiles(dir)) addCopy(id, row.split(" ", -1));
+                    readAt.clear();
                     current = t;
                 }
+                long now = System.currentTimeMillis();
+                if (now - readAt.getOrDefault(id, 0L) > REREAD_MS) {
+                    for (String row : localFiles(dir)) addCopy(id, row.split(" ", -1), extra);
+                    readAt.put(id, now);
+                }
                 for (Discovery.Member m : discovery.members().values()) {
-                    if (m.state() == Discovery.State.CAZUT) reported.remove(m.id());
-                    if (m.state() != Discovery.State.ACTIV || reported.contains(m.id())) continue;
+                    if (m.state() == Discovery.State.CAZUT) readAt.remove(m.id());
+                    if (m.state() != Discovery.State.ACTIV || now - readAt.getOrDefault(m.id(), 0L) <= REREAD_MS) continue;
                     try {
-                        readInventory(m);
-                        reported.add(m.id());
+                        int count = readInventory(m, dir, extra);
+                        if (readAt.put(m.id(), now) == null) log("citit lista fisierelor de pe " + m.id() + ": " + count);
                     } catch (IOException | RuntimeException e) {
                         failed = true; // se reia la urmatoarea trecere
                         log("lista fisierelor de pe " + m.id() + " nu a putut fi citita: " + e);
@@ -183,6 +197,17 @@ public class StorageNode {
                 }
                 if (rebuiltTerm != t) log("tabela refacuta din .meta: " + files.list().size() + " fisiere");
                 rebuiltTerm = t;
+                for (Copy c : extra) {
+                    try {
+                        if (state(c.node()) == Discovery.State.CAZUT) continue; // se reia cand nodul revine
+                        deleteFrom(c.node(), c.fileId(), dir);
+                        log("stearsa copia ramasa pe " + c.node() + ", ID " + c.fileId());
+                    } catch (IOException e) {
+                        failed = true;
+                        readAt.remove(c.node()); // nodul este citit din nou, deci si stergerea se reia
+                        log("copia ramasa pe " + c.node() + " nu a putut fi stearsa: " + e);
+                    }
+                }
             }
             try {
                 Thread.sleep(failed ? 1000 : 100);
@@ -192,7 +217,8 @@ public class StorageNode {
         }
     }
 
-    private static void readInventory(Discovery.Member m) throws IOException {
+    // intoarce numarul de fisiere de pe nod
+    private static int readInventory(Discovery.Member m, Path dir, Set<Copy> extra) throws IOException {
         try (Socket s = Protocol.connect(m.address().getHostAddress(), m.port(), Protocol.TIMEOUT_MS);
              DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
              DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
@@ -200,21 +226,66 @@ public class StorageNode {
             String[] h = Protocol.readHeader(in);
             if (!h[0].equals("FILES")) throw new IOException(Protocol.rest(h, 0));
             int count = Integer.parseInt(h[1]);
-            for (int i = 0; i < count; i++) addCopy(m.id(), Protocol.readHeader(in));
-            log("citit lista fisierelor de pe " + m.id() + ": " + count);
+            for (int i = 0; i < count; i++) addCopy(m.id(), Protocol.readHeader(in), extra);
+            // nodul poate cunoaste stergeri facute cat timp coordonatorul era oprit
+            int removed = Integer.parseInt(Protocol.readHeader(in)[1]);
+            for (int i = 0; i < removed; i++) {
+                UUID fileId = UUID.fromString(Protocol.readHeader(in)[0]);
+                for (String node : markRemoved(fileId, dir)) extra.add(new Copy(node, fileId));
+            }
+            return count;
         }
     }
 
     // row este un rand din raspunsul la INVENTORY
-    private static void addCopy(String node, String[] row) {
-        files.addCopy(node, UUID.fromString(row[0]), Protocol.rest(row, 3), Long.parseLong(row[1]), row[2]);
+    private static void addCopy(String node, String[] row, Set<Copy> extra) {
+        UUID fileId = UUID.fromString(row[0]);
+        if (!files.addCopy(node, fileId, Protocol.rest(row, 3), Long.parseLong(row[1]), row[2])) {
+            extra.add(new Copy(node, fileId));
+        }
     }
 
-    // INVENTORY  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <sha256> <nume>
+    // noteaza stergerea pe disc, apoi in memorie; intoarce nodurile despre care se stie ca au o copie
+    // shortcut: lista nu se goleste niciodata (37 de octeti pentru un fisier), de curatat daca ajunge la milioane de randuri
+    private static synchronized Set<String> markRemoved(UUID fileId, Path dir) throws IOException {
+        if (files.isRemoved(fileId)) return Set.of();
+        // randul nou incepe cu \n, deci un rand scris partial la o oprire brusca nu il strica pe urmatorul
+        Files.writeString(dir.resolve(REMOVED_FILE), "\n" + fileId, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        return files.markRemoved(fileId);
+    }
+
+    private static void loadRemoved(Path dir) throws IOException {
+        Path file = dir.resolve(REMOVED_FILE);
+        if (!Files.exists(file)) return;
+        for (String line : Files.readAllLines(file)) {
+            if (line.isBlank()) continue;
+            try {
+                files.markRemoved(UUID.fromString(line));
+            } catch (IllegalArgumentException e) {
+                log("rand invalid in " + REMOVED_FILE + ": " + line);
+            }
+        }
+    }
+
+    // la pornire nu exista transferuri in curs, deci orice .part a ramas dintr-unul intrerupt
+    private static void cleanParts(Path dir) throws IOException {
+        try (DirectoryStream<Path> parts = Files.newDirectoryStream(dir, "*.part")) {
+            for (Path part : parts) {
+                Files.delete(part);
+                log("sters transferul intrerupt " + part.getFileName());
+            }
+        }
+    }
+
+    // INVENTORY  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <sha256> <nume>,
+    //                apoi REMOVED <cate> + cate un rand <id fisier> pentru fisierele sterse
     private static void handleInventory(DataOutputStream out, Path dir) throws IOException {
         List<String> rows = localFiles(dir);
         Protocol.writeHeader(out, "FILES " + rows.size());
         for (String row : rows) Protocol.writeHeader(out, row);
+        List<UUID> removed = files.removedIds();
+        Protocol.writeHeader(out, "REMOVED " + removed.size());
+        for (UUID fileId : removed) Protocol.writeHeader(out, fileId.toString());
     }
 
     // copiile complete din directorul nodului; un .meta invalid sau fara continutul fisierului este ignorat
@@ -306,8 +377,10 @@ public class StorageNode {
     }
 
     // ABORT <id fisier>  ->  OK sau ERROR <motiv>
-    private static void handleAbort(String[] h, DataOutputStream out) throws IOException {
-        boolean ok = files.abort(UUID.fromString(h[1]));
+    private static void handleAbort(String[] h, DataOutputStream out, Path dir) throws IOException {
+        UUID fileId = UUID.fromString(h[1]);
+        boolean ok = files.abort(fileId);
+        if (ok) markRemoved(fileId, dir); // o copie ajunsa totusi pe un nod va fi stearsa
         Protocol.writeHeader(out, ok ? "OK" : "ERROR fisier deja stocat sau necunoscut");
     }
 
@@ -376,7 +449,18 @@ public class StorageNode {
             }
             result += " " + node + " STERS";
         }
-        files.remove(e); // abia dupa stergerea de pe noduri, ca o stergere esuata sa poata fi repetata
+        // si nodurile fara copie noteaza stergerea, ca sa o cunoasca orice coordonator viitor
+        for (Discovery.Member m : discovery.members().values()) {
+            if (m.state() == Discovery.State.CAZUT || e.nodes().contains(m.id())) continue;
+            try {
+                deleteFrom(m.id(), e.id(), dir);
+            } catch (IOException ex) {
+                log("stergerea lui " + e.name() + " nu a fost notata pe " + m.id() + ": " + ex.getMessage());
+            }
+        }
+        // abia dupa stergerea de pe noduri, ca o stergere esuata sa poata fi repetata
+        markRemoved(e.id(), dir);
+        for (UUID other : files.duplicatesOf(e.name())) markRemoved(other, dir); // copiile lor se sterg la urmatoarea citire
         log("sters " + e.name() + ":" + result);
         Protocol.writeHeader(out, "REMOVED" + result);
     }
@@ -393,9 +477,10 @@ public class StorageNode {
         if (!r[0].equals("DELETED") && !r[0].equals("NOT_FOUND")) throw new IOException(Protocol.rest(r, 0));
     }
 
-    // DELETE <id fisier>  ->  DELETED sau NOT_FOUND
+    // DELETE <id fisier>  ->  DELETED sau NOT_FOUND; stergerea se noteaza si cand nodul nu are fisierul
     private static void handleDelete(String[] h, DataOutputStream out, Path dir) throws IOException {
         UUID fileId = UUID.fromString(h[1]);
+        markRemoved(fileId, dir);
         boolean found = deleteLocal(fileId, dir);
         if (found) log("sters de pe disc " + fileId);
         Protocol.writeHeader(out, found ? "DELETED" : "NOT_FOUND");

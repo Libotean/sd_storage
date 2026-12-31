@@ -51,7 +51,7 @@ de cel mult 3 ori. Daca clientul este oprit in timpul incarcarii, numele se poat
 
 Comanda ls afiseaza fisierele din tabela coordonatorului, fara sa contacteze nodurile. Comanda rm
 sterge ambele copii, apoi intrarea din tabela. Daca un nod este CAZUT, fisierul dispare din tabela si
-numele se poate refolosi, dar copia lui ramane pe disc; curatarea ei nu este implementata inca.
+numele se poate refolosi, iar copia de pe el este stearsa cand nodul revine.
 
 Comanda nodes cere coordonatorului lista nodurilor: ID, adresa, stare
 (ACTIV, SUSPECT, CAZUT), de cand tace fiecare, cate fisiere are si rolul.
@@ -82,8 +82,16 @@ Coordonatorul tine lista fisierelor doar in memorie. Cand un nod preia rolul, is
 citit cand este descoperit. Pana la sfarsitul refacerii, comenzile asteapta cel mult 2,5 secunde, apoi
 primesc eroare. In ls apar doar copiile de pe nodurile care au raspuns.
 
-Daca doua fisiere au acelasi nume, in lista ramane cel cu mai multe copii. Un fisier sters cat timp un
-nod era CAZUT poate reaparea in lista dupa schimbarea coordonatorului, din copia ramasa pe acel nod.
+Daca doua fisiere au acelasi nume, in lista ramane cel cu mai multe copii.
+
+### Curatarea copiilor ramase
+
+La rm, toate nodurile pornite noteaza ID-ul sters in sterse.txt, in directorul lor. Coordonatorul
+citeste aceste liste odata cu fisierele (INVENTORY): cand un nod revine, copiile fisierelor sterse intre
+timp sunt sterse de pe el. Citirea se repeta la 30 de secunde, pentru copiile ramase din incarcari esuate.
+Un fisier necunoscut, dar care nu apare in nicio lista de sterse, nu este sters, ci adaugat in tabela.
+
+La pornire, fiecare nod sterge fisierele .part ramase din transferuri intrerupte.
 
 ### Descoperirea nodurilor
 

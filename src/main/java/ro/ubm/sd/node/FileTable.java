@@ -29,7 +29,7 @@ class FileTable {
     private final Map<String, Entry> files = new HashMap<>();
     // fisiere raportate de noduri al caror nume este folosit de alt fisier din tabela
     private final Map<UUID, Entry> duplicates = new HashMap<>();
-    // fisiere sterse sau abandonate; o copie ramasa pe un nod cazut nu le readuce in tabela
+    // fisiere sterse sau abandonate; o copie ramasa pe un nod nu le readuce in tabela
     private final Set<UUID> removed = new HashSet<>();
 
     // removed se pastreaza: un fisier sters ramane sters
@@ -39,12 +39,12 @@ class FileTable {
     }
 
     // adauga o copie raportata de un nod; doua fisiere cu acelasi nume pot aparea dupa o incarcare esuata,
-    // iar in tabela ramane cel cu mai multe copii
-    synchronized void addCopy(String node, UUID id, String name, long size, String checksum) {
-        if (removed.contains(id)) return;
+    // iar in tabela ramane cel cu mai multe copii; intoarce false daca fisierul a fost sters, deci copia este in plus
+    synchronized boolean addCopy(String node, UUID id, String name, long size, String checksum) {
+        if (removed.contains(id)) return false;
         Entry current = files.get(name);
         boolean same = current != null && current.id().equals(id);
-        if (same && !current.stored()) return; // incarcare in curs, se inregistreaza la COMMIT
+        if (same && !current.stored()) return true; // incarcare in curs, se inregistreaza la COMMIT
         Entry known = same ? current : duplicates.get(id);
         List<String> nodes = new ArrayList<>(known == null ? List.of() : known.nodes());
         if (!nodes.contains(node)) nodes.add(node);
@@ -58,6 +58,34 @@ class FileTable {
         } else {
             duplicates.put(id, updated);
         }
+        return true;
+    }
+
+    synchronized boolean isRemoved(UUID id) {
+        return removed.contains(id);
+    }
+
+    synchronized List<UUID> removedIds() {
+        return List.copyOf(removed);
+    }
+
+    // scoate fisierul din tabela definitiv si intoarce nodurile despre care se stie ca au o copie
+    synchronized Set<String> markRemoved(UUID id) {
+        removed.add(id);
+        Set<String> nodes = new HashSet<>();
+        for (Map<?, Entry> map : List.of(files, duplicates)) {
+            map.values().removeIf(e -> {
+                if (!e.id().equals(id)) return false;
+                if (e.stored()) nodes.addAll(e.nodes());
+                return true;
+            });
+        }
+        return nodes;
+    }
+
+    // celelalte fisiere raportate cu acelasi nume
+    synchronized List<UUID> duplicatesOf(String name) {
+        return duplicates.values().stream().filter(e -> e.name().equals(name)).map(Entry::id).toList();
     }
 
     // intoarce ID-ul noului fisier sau null daca numele este ocupat
@@ -83,9 +111,7 @@ class FileTable {
 
     // elibereaza numele dupa o incarcare esuata; intoarce false daca fisierul este deja stocat sau necunoscut
     synchronized boolean abort(UUID id) {
-        boolean aborted = files.values().removeIf(e -> e.id().equals(id) && !e.stored());
-        if (aborted) removed.add(id);
-        return aborted;
+        return files.values().removeIf(e -> e.id().equals(id) && !e.stored());
     }
 
     // intoarce null daca fisierul nu exista sau incarcarea lui nu s-a terminat
@@ -97,12 +123,6 @@ class FileTable {
     // fisierele stocate, in ordinea numelui
     synchronized List<Entry> list() {
         return files.values().stream().filter(Entry::stored).sorted(Comparator.comparing(Entry::name)).toList();
-    }
-
-    // sterge doar intrarea primita; un fisier nou incarcat intre timp cu acelasi nume ramane
-    synchronized void remove(Entry e) {
-        removed.add(e.id());
-        files.values().removeIf(x -> x.id().equals(e.id()));
     }
 
     synchronized long count(String node) {
