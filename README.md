@@ -27,17 +27,27 @@ Fiecare proces ruleaza in terminalul lui. Nodurile (cate un terminal pentru fiec
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n3 --port 7003 --dir data/n3
 
-Clientul (o comanda pe rulare):
+Clientul:
 
-    java -cp target/classes ro.ubm.sd.client.Client nodes
+    java -cp target/classes ro.ubm.sd.client.Client
+
+    sd> nodes
+    sd> put "raport final.pdf"
+    sd> get "raport final.pdf" out
+    sd> ls
+    sd> rm "raport final.pdf"
+    sd> exit
+
+Ghilimelele sunt necesare doar la numele cu spatii. O eroare este afisata, iar clientul asteapta
+urmatoarea comanda. Pentru scripturi, o comanda se poate da si ca argument, caz in care clientul se
+opreste dupa ea (cod de iesire 1 la eroare):
+
     java -cp target/classes ro.ubm.sd.client.Client put fisier
-    java -cp target/classes ro.ubm.sd.client.Client get nume director_destinatie
-    java -cp target/classes ro.ubm.sd.client.Client ls
-    java -cp target/classes ro.ubm.sd.client.Client rm nume
 
-Clientul gaseste coordonatorul prin multicast; daca nu il aude in 3 secunde, comanda se opreste
-cu eroare. La put, coordonatorul alege doua noduri (ALLOCATE), clientul trimite fisierul direct
-primului nod (PUT), acesta il copiaza pe al doilea (REPLICATE), apoi confirma ambele copii la
+Clientul asculta grupul multicast cat timp este pornit, deci gaseste singur si coordonatorul ales dupa o
+cadere. Daca nu aude niciun coordonator in 6 secunde, comanda se opreste cu eroare.
+
+La put, coordonatorul alege doua noduri (ALLOCATE), clientul trimite fisierul direct primului nod (PUT), acesta il copiaza pe al doilea (REPLICATE), apoi confirma ambele copii la
 coordonator (COMMIT). La get, coordonatorul spune pe ce noduri este fisierul (LOCATE), iar clientul
 il descarca direct de la primul (GET). Daca acesta nu raspunde sau checksum-ul difera, incearca a
 doua copie.

@@ -5,42 +5,102 @@ import ro.ubm.sd.common.Protocol;
 
 import java.io.BufferedInputStream;
 import java.io.BufferedOutputStream;
+import java.io.BufferedReader;
+import java.io.Console;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InputStreamReader;
 import java.net.Socket;
+import java.net.SocketException;
+import java.net.SocketTimeoutException;
+import java.nio.charset.Charset;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.regex.Pattern;
 
 public class Client {
     private static final int PUT_ATTEMPTS = 3;
 
-    public static void main(String[] args) {
-        if (args.length == 0) usage("lipseste comanda");
+    private static final int COORDINATOR_WAIT_MS = 6000; // acopera o realegere, care dureaza cel mult 4,6 s
+    private static final Pattern WORD = Pattern.compile("(?:\"[^\"]*\"|[^\\s\"])+");
+    private static final String HELP = """
+            Comenzi:
+              put fisier
+              get nume director_destinatie
+              ls
+              rm nume
+              nodes
+              exit
+            Un nume cu spatii se scrie intre ghilimele: put "raport final.pdf\"""";
+
+    private static Discovery discovery; // asculta grupul cat timp clientul este pornit
+
+    // cu argumente executa o singura comanda; fara argumente citeste comenzi pana la exit
+    public static void main(String[] args) throws IOException {
+        discovery = new Discovery(null, msg -> {});
+        if (args.length > 0) {
+            if (!execute(args)) System.exit(1);
+            return;
+        }
+        System.out.println(HELP);
+        // pe Windows, consola poate avea alt set de caractere decat cel implicit din Java
+        Console console = System.console();
+        BufferedReader input = new BufferedReader(new InputStreamReader(System.in,
+                console != null ? console.charset() : Charset.defaultCharset()));
+        while (true) {
+            System.out.print("sd> ");
+            System.out.flush();
+            String line = input.readLine();
+            if (line == null) return; // sfarsitul intrarii
+            String[] words = split(line);
+            if (words.length == 0) continue;
+            if (words[0].equals("exit")) return;
+            execute(words);
+        }
+    }
+
+    // imparte linia dupa spatii; textul dintre ghilimele ramane un singur cuvant
+    private static String[] split(String line) {
+        return WORD.matcher(line).results().map(r -> r.group().replace("\"", "")).toArray(String[]::new);
+    }
+
+    // o eroare este afisata, fara sa opreasca programul; intoarce false daca a esuat comanda
+    private static boolean execute(String[] args) {
         try {
             switch (args[0]) {
                 case "put" -> {
-                    if (args.length != 2) usage("put <fisier>");
+                    if (args.length != 2) throw new IOException("utilizare: put fisier");
                     put(Path.of(args[1]));
                 }
                 case "get" -> {
-                    if (args.length != 3) usage("get <nume> <director destinatie>");
+                    if (args.length != 3) throw new IOException("utilizare: get nume director_destinatie");
                     get(args[1], Path.of(args[2]));
                 }
                 case "ls" -> ls();
                 case "rm" -> {
-                    if (args.length != 2) usage("rm <nume>");
+                    if (args.length != 2) throw new IOException("utilizare: rm nume");
                     rm(args[1]);
                 }
                 case "nodes" -> nodes();
-                default -> usage("comanda necunoscuta: " + args[0]);
+                default -> throw new IOException("comanda necunoscuta: " + args[0] + "\n" + HELP);
             }
+            return true;
         } catch (IOException | InterruptedException | RuntimeException e) {
-            System.err.println("Eroare: " + e);
-            System.exit(1);
+            System.err.println("Eroare: " + describe(e));
+            return false;
         }
+    }
+
+    // textul afisat utilizatorului; erorile create in client au deja un mesaj clar
+    private static String describe(Exception e) {
+        if (e instanceof SocketException || e instanceof SocketTimeoutException || e instanceof EOFException) {
+            return "nodul contactat nu raspunde, incearca din nou (" + e.getMessage() + ")";
+        }
+        return e.getClass() == IOException.class ? e.getMessage() : e.toString();
     }
 
     // STATUS  ->  NODE_LIST <cate> + cate un rand pentru fiecare nod, sau ERROR <motiv>
@@ -69,23 +129,27 @@ public class Client {
     }
 
     private static void check(String[] h, String expected) throws IOException {
-        if (!h[0].equals(expected)) throw new IOException(Protocol.rest(h, 0));
+        if (h[0].equals(expected)) return;
+        if (h[0].equals("NOT_FOUND")) throw new IOException("fisierul nu exista");
+        throw new IOException(Protocol.rest(h, h[0].equals("ERROR") ? 1 : 0));
     }
 
-    // asteapta cel mult 3 s un HELLO de la coordonator
+    // asteapta cel mult COORDINATOR_WAIT_MS un HELLO de la coordonator
     private static Discovery.Member findCoordinator() throws IOException, InterruptedException {
-        Discovery d = new Discovery(null, msg -> {});
-        for (int waited = 0; waited < 3000; waited += 100) {
-            for (Discovery.Member m : d.members().values()) {
-                if (m.coordinator()) return m;
+        for (int waited = 0; waited < COORDINATOR_WAIT_MS; waited += 100) {
+            long now = System.currentTimeMillis();
+            for (Discovery.Member m : discovery.members().values()) {
+                // un coordonator oprit ramane in lista, dar nu mai trimite HELLO
+                if (m.coordinator() && now - m.lastSeen() < Discovery.SUSPECT_MS) return m;
             }
             Thread.sleep(100);
         }
-        throw new IOException("coordonatorul nu a fost auzit in 3 s");
+        throw new IOException("niciun coordonator auzit in " + COORDINATOR_WAIT_MS / 1000 + " s; sunt nodurile pornite?");
     }
 
     // coordonatorul alege doua noduri (ALLOCATE); daca incarcarea esueaza, cererea se reia cu alte noduri
     private static void put(Path file) throws IOException, InterruptedException {
+        if (!Files.isRegularFile(file)) throw new IOException("fisierul local nu exista: " + file);
         String name = file.getFileName().toString();
         long size = Files.size(file);
         String sha = Protocol.checksum(file); // checksum-ul se trimite in antet, inaintea continutului
@@ -103,7 +167,7 @@ public class Client {
                     throw e;
                 }
                 if (attempt == PUT_ATTEMPTS) throw e;
-                System.out.println("incarcare esuata pe " + a[2] + " si " + a[5] + " (" + e.getMessage() + "), se reia");
+                System.out.println("incarcare esuata pe " + a[2] + " si " + a[5] + " (" + describe(e) + "), se reia");
                 Thread.sleep(Discovery.SUSPECT_MS); // un nod oprit devine SUSPECT si nu mai este ales
             }
         }
@@ -129,6 +193,7 @@ public class Client {
     private static void get(String name, Path destDir) throws IOException, InterruptedException {
         // LOCATIONS <id fisier> + <nod> <adresa> <port> pentru fiecare copie
         String[] a = askCoordinator("LOCATE " + name, "LOCATIONS", Protocol.TIMEOUT_MS);
+        if (Files.isRegularFile(destDir)) throw new IOException("destinatia nu este un director: " + destDir);
         Files.createDirectories(destDir);
         for (int i = 2; i < a.length; i += 3) {
             try {
@@ -136,7 +201,7 @@ public class Client {
                 System.out.println("descarcat " + destDir.resolve(name) + " de pe " + a[i] + ", checksum OK");
                 return;
             } catch (IOException e) {
-                System.out.println("copia de pe " + a[i] + " nu poate fi descarcata: " + e.getMessage());
+                System.out.println("copia de pe " + a[i] + " nu poate fi descarcata: " + describe(e));
             }
         }
         throw new IOException("nicio copie accesibila pentru " + name);
@@ -192,13 +257,4 @@ public class Client {
         }
     }
 
-    private static void usage(String eroare) {
-        System.err.println("Eroare: " + eroare);
-        System.err.println("Utilizare: Client put fisier");
-        System.err.println("           Client get nume director_destinatie");
-        System.err.println("           Client ls");
-        System.err.println("           Client rm nume");
-        System.err.println("           Client nodes");
-        System.exit(1);
-    }
 }
