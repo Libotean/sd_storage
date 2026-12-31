@@ -75,7 +75,15 @@ in medie 4,1 s. Detectarea caderii (RNF-03, cel mult 5 s) dureaza intre 3,2 si 4
 aproximativ 0,5 s este asteptarea raspunsului de la n3. O alegere foloseste 5 mesaje: 3 ELECTION,
 1 OK si 1 COORDINATOR.
 
-Noul coordonator porneste cu lista de fisiere goala, chiar daca fisierele sunt pe discurile nodurilor.
+### Refacerea listei de fisiere
+
+Coordonatorul tine lista fisierelor doar in memorie. Cand un nod preia rolul, isi citeste fisierele
+.meta, cere fiecarui nod ACTIV lista lui (INVENTORY) si reface tabela; un nod aparut mai tarziu este
+citit cand este descoperit. Pana la sfarsitul refacerii, comenzile asteapta cel mult 2,5 secunde, apoi
+primesc eroare. In ls apar doar copiile de pe nodurile care au raspuns.
+
+Daca doua fisiere au acelasi nume, in lista ramane cel cu mai multe copii. Un fisier sters cat timp un
+nod era CAZUT poate reaparea in lista dupa schimbarea coordonatorului, din copia ramasa pe acel nod.
 
 ### Descoperirea nodurilor
 
@@ -136,5 +144,4 @@ Nodul ramane pornit si asculta pe portul TCP (oprire cu Ctrl+C). Fisierul se
 salveaza in directorul nodului sub ID-ul lui (UUID), alaturi de UUID.meta cu numele, dimensiunea si
 checksum-ul. Aceleasi doua fisiere exista si pe nodul cu a doua copie.
 
-Coordonatorul tine lista fisierelor doar in memorie: dupa repornirea lui, fisierele raman pe disc,
-dar nu mai pot fi gasite cu get. Reconstruirea listei din fisierele .meta nu este implementata inca.
+Din fisierele .meta se reface lista fisierelor dupa schimbarea sau repornirea coordonatorului.

@@ -1,13 +1,17 @@
 package ro.ubm.sd.node;
 
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /**
- * Tabela de fisiere a coordonatorului, dupa nume. Se tine doar in memorie, deci se pierde la repornire.
+ * Tabela de fisiere a coordonatorului, dupa nume. Se tine doar in memorie; un coordonator nou o reface
+ * din fisierele .meta raportate de noduri (addCopy).
  * Un nume este rezervat la ALLOCATE si devine fisier stocat la COMMIT.
  * Metodele sunt synchronized: doua incarcari simultane cu acelasi nume nu pot trece amandoua.
  */
@@ -23,6 +27,38 @@ class FileTable {
     }
 
     private final Map<String, Entry> files = new HashMap<>();
+    // fisiere raportate de noduri al caror nume este folosit de alt fisier din tabela
+    private final Map<UUID, Entry> duplicates = new HashMap<>();
+    // fisiere sterse sau abandonate; o copie ramasa pe un nod cazut nu le readuce in tabela
+    private final Set<UUID> removed = new HashSet<>();
+
+    // removed se pastreaza: un fisier sters ramane sters
+    synchronized void clear() {
+        files.clear();
+        duplicates.clear();
+    }
+
+    // adauga o copie raportata de un nod; doua fisiere cu acelasi nume pot aparea dupa o incarcare esuata,
+    // iar in tabela ramane cel cu mai multe copii
+    synchronized void addCopy(String node, UUID id, String name, long size, String checksum) {
+        if (removed.contains(id)) return;
+        Entry current = files.get(name);
+        boolean same = current != null && current.id().equals(id);
+        if (same && !current.stored()) return; // incarcare in curs, se inregistreaza la COMMIT
+        Entry known = same ? current : duplicates.get(id);
+        List<String> nodes = new ArrayList<>(known == null ? List.of() : known.nodes());
+        if (!nodes.contains(node)) nodes.add(node);
+        Entry updated = new Entry(id, name, size, checksum, nodes, 0);
+        if (current == null || same) {
+            files.put(name, updated);
+        } else if (current.stored() && nodes.size() > current.nodes().size()) {
+            files.put(name, updated);
+            duplicates.remove(id);
+            duplicates.put(current.id(), current);
+        } else {
+            duplicates.put(id, updated);
+        }
+    }
 
     // intoarce ID-ul noului fisier sau null daca numele este ocupat
     synchronized UUID reserve(String name, long size) {
@@ -47,7 +83,9 @@ class FileTable {
 
     // elibereaza numele dupa o incarcare esuata; intoarce false daca fisierul este deja stocat sau necunoscut
     synchronized boolean abort(UUID id) {
-        return files.values().removeIf(e -> e.id().equals(id) && !e.stored());
+        boolean aborted = files.values().removeIf(e -> e.id().equals(id) && !e.stored());
+        if (aborted) removed.add(id);
+        return aborted;
     }
 
     // intoarce null daca fisierul nu exista sau incarcarea lui nu s-a terminat
@@ -63,7 +101,8 @@ class FileTable {
 
     // sterge doar intrarea primita; un fisier nou incarcat intre timp cu acelasi nume ramane
     synchronized void remove(Entry e) {
-        files.remove(e.name(), e);
+        removed.add(e.id());
+        files.values().removeIf(x -> x.id().equals(e.id()));
     }
 
     synchronized long count(String node) {

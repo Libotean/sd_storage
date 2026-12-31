@@ -106,6 +106,7 @@ Fiecare mesaj are un antet (o linie de text); cand mesajul transporta un fisier,
 | LIST | client -> coordonator | nimic | FILES cu lista fisierelor (nume, dimensiune, ID, nodurile cu copii); lista poate fi goala |
 | REMOVE | client -> coordonator | nume | REMOVED cu nodurile de pe care s-a sters, sau NOT_FOUND |
 | DELETE | coordonator -> nod | ID fisier | DELETED sau NOT_FOUND (nodul sterge continutul si fisierul .meta) |
+| INVENTORY | coordonator -> nod | nimic | FILES cu fisierele din directorul nodului (ID, dimensiune, checksum, nume), citite din .meta |
 | ELECTION | nod -> nodurile cu ID mai mare | ID-ul expeditorului | OK, sau nimic daca nodul este cazut |
 | COORDINATOR | noul coordonator -> nodurile cu ID mai mic | ID-ul expeditorului | ACK |
 | STATUS | client -> coordonator | nimic | NODE_LIST cu fiecare nod (ID, adresa:port, stare, ultimul heartbeat, numarul de fisiere) si ID-ul coordonatorului |

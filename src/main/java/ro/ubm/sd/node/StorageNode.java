@@ -14,6 +14,7 @@ import java.io.Writer;
 import java.net.BindException;
 import java.net.ServerSocket;
 import java.net.Socket;
+import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
@@ -21,8 +22,10 @@ import java.time.LocalTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -38,6 +41,9 @@ public class StorageNode {
     // folosite doar de coordonator
     private static final FileTable files = new FileTable();
     private static final AtomicInteger next = new AtomicInteger(); // contorul round-robin
+    private static final AtomicInteger term = new AtomicInteger(); // de cate ori a preluat nodul rolul de coordonator
+    private static volatile int rebuiltTerm = 0; // egal cu term cand tabela de fisiere este refacuta
+    private static final int REBUILD_WAIT_MS = 2500; // mai mic decat Protocol.TIMEOUT_MS, ca raspunsul sa ajunga la timp
 
     public static void main(String[] args) throws Exception {
         String dir = null;
@@ -69,7 +75,8 @@ public class StorageNode {
                 System.exit(1);
             }
             log("pornit: port TCP " + port + ", director " + dir);
-            election = new Election(id, discovery, StorageNode::log);
+            election = new Election(id, discovery, StorageNode::log, term::incrementAndGet);
+            pool.submit(() -> rebuildLoop(folder));
             discovery.announce(port, election::isLeader);
             discovery.watch(election::onCoordinatorHello, election::onNodeFailed);
             election.startElection("pornire");
@@ -96,6 +103,7 @@ public class StorageNode {
                     case "REPLICATE" -> handleReplicate(h, in, out, dir);
                     case "GET" -> handleGet(h, out, dir);
                     case "DELETE" -> handleDelete(h, out, dir);
+                    case "INVENTORY" -> handleInventory(out, dir);
                     case "ELECTION" -> {
                         Discovery.idNumber(h[1]); // arunca exceptie daca ID-ul este invalid
                         Protocol.writeHeader(out, "OK");
@@ -108,6 +116,12 @@ public class StorageNode {
                     case "STATUS", "ALLOCATE", "ABORT", "COMMIT", "LOCATE", "LIST", "REMOVE" -> {
                         if (!election.isLeader()) {
                             Protocol.writeHeader(out, "ERROR nu sunt coordonator");
+                            return;
+                        }
+                        if (!h[0].equals("STATUS") && !tableReady()) {
+                            // la COMMIT nu se raspunde ERROR: nodul ar sterge copii care pot fi deja in tabela
+                            if (h[0].equals("COMMIT")) throw new IOException("tabela de fisiere nu este refacuta");
+                            Protocol.writeHeader(out, "ERROR coordonatorul reface lista de fisiere, incearca din nou");
                             return;
                         }
                         switch (h[0]) {
@@ -129,6 +143,103 @@ public class StorageNode {
         } catch (Exception e) {
             log("eroare cu " + s.getRemoteSocketAddress() + ": " + e.getMessage());
         }
+    }
+
+    // asteapta refacerea tabelei, cel mult REBUILD_WAIT_MS
+    private static boolean tableReady() throws InterruptedException {
+        long deadline = System.currentTimeMillis() + REBUILD_WAIT_MS;
+        while (rebuiltTerm != term.get()) {
+            if (System.currentTimeMillis() > deadline) return false;
+            Thread.sleep(50);
+        }
+        return true;
+    }
+
+    // la coordonator, citeste fisierele fiecarui nod o data dupa preluarea rolului
+    // si inca o data cand un nod apare sau revine din CAZUT
+    private static void rebuildLoop(Path dir) {
+        Set<String> reported = new HashSet<>(); // nodurile ale caror fisiere sunt deja in tabela
+        int current = 0;
+        while (true) {
+            boolean failed = false;
+            if (election.isLeader()) {
+                int t = term.get();
+                if (t != current) {
+                    files.clear();
+                    reported.clear();
+                    for (String row : localFiles(dir)) addCopy(id, row.split(" ", -1));
+                    current = t;
+                }
+                for (Discovery.Member m : discovery.members().values()) {
+                    if (m.state() == Discovery.State.CAZUT) reported.remove(m.id());
+                    if (m.state() != Discovery.State.ACTIV || reported.contains(m.id())) continue;
+                    try {
+                        readInventory(m);
+                        reported.add(m.id());
+                    } catch (IOException | RuntimeException e) {
+                        failed = true; // se reia la urmatoarea trecere
+                        log("lista fisierelor de pe " + m.id() + " nu a putut fi citita: " + e);
+                    }
+                }
+                if (rebuiltTerm != t) log("tabela refacuta din .meta: " + files.list().size() + " fisiere");
+                rebuiltTerm = t;
+            }
+            try {
+                Thread.sleep(failed ? 1000 : 100);
+            } catch (InterruptedException e) {
+                return;
+            }
+        }
+    }
+
+    private static void readInventory(Discovery.Member m) throws IOException {
+        try (Socket s = Protocol.connect(m.address().getHostAddress(), m.port(), Protocol.TIMEOUT_MS);
+             DataInputStream in = new DataInputStream(new BufferedInputStream(s.getInputStream()));
+             DataOutputStream out = new DataOutputStream(new BufferedOutputStream(s.getOutputStream()))) {
+            Protocol.writeHeader(out, "INVENTORY");
+            String[] h = Protocol.readHeader(in);
+            if (!h[0].equals("FILES")) throw new IOException(Protocol.rest(h, 0));
+            int count = Integer.parseInt(h[1]);
+            for (int i = 0; i < count; i++) addCopy(m.id(), Protocol.readHeader(in));
+            log("citit lista fisierelor de pe " + m.id() + ": " + count);
+        }
+    }
+
+    // row este un rand din raspunsul la INVENTORY
+    private static void addCopy(String node, String[] row) {
+        files.addCopy(node, UUID.fromString(row[0]), Protocol.rest(row, 3), Long.parseLong(row[1]), row[2]);
+    }
+
+    // INVENTORY  ->  FILES <cate> + cate un rand <id fisier> <dimensiune> <sha256> <nume>
+    private static void handleInventory(DataOutputStream out, Path dir) throws IOException {
+        List<String> rows = localFiles(dir);
+        Protocol.writeHeader(out, "FILES " + rows.size());
+        for (String row : rows) Protocol.writeHeader(out, row);
+    }
+
+    // copiile complete din directorul nodului; un .meta invalid sau fara continutul fisierului este ignorat
+    private static List<String> localFiles(Path dir) {
+        List<String> rows = new ArrayList<>();
+        try (DirectoryStream<Path> metas = Files.newDirectoryStream(dir, "*.meta")) {
+            for (Path meta : metas) {
+                try {
+                    Properties p = readMeta(meta);
+                    UUID fileId = UUID.fromString(p.getProperty("id", ""));
+                    long size = Long.parseLong(p.getProperty("dimensiune", ""));
+                    String checksum = p.getProperty("checksum");
+                    String name = p.getProperty("nume");
+                    if (checksum == null || name == null || Files.size(dir.resolve(fileId.toString())) != size) {
+                        throw new IOException("date incomplete");
+                    }
+                    rows.add(fileId + " " + size + " " + checksum + " " + name);
+                } catch (IOException | IllegalArgumentException e) {
+                    log("ignorat " + meta.getFileName() + ": " + e);
+                }
+            }
+        } catch (IOException e) {
+            log("directorul " + dir + " nu poate fi citit: " + e);
+        }
+        return rows;
     }
 
     // STATUS  ->  NODE_LIST <cate> + cate un rand <id> <adresa:port> <stare> <tacere ms> <fisiere> <rol>
@@ -390,7 +501,7 @@ public class StorageNode {
         return h[0].equals("OK");
     }
 
-    // fisierul .meta contine datele din care se poate reface tabela coordonatorului (Etapa 6)
+    // fisierul .meta contine datele din care se reface tabela coordonatorului
     private static void writeMeta(Path meta, UUID fileId, String name, long size, String checksum) throws IOException {
         Properties p = new Properties();
         p.setProperty("id", fileId.toString());
@@ -402,6 +513,14 @@ public class StorageNode {
         }
     }
 
+    private static Properties readMeta(Path meta) throws IOException {
+        Properties p = new Properties();
+        try (Reader r = Files.newBufferedReader(meta)) {
+            p.load(r);
+        }
+        return p;
+    }
+
     // GET <id>  ->  FILE <dimensiune> <sha256> + octeti, sau NOT_FOUND
     private static void handleGet(String[] h, DataOutputStream out, Path dir) throws IOException {
         UUID fileId = UUID.fromString(h[1]);
@@ -411,10 +530,7 @@ public class StorageNode {
             Protocol.writeHeader(out, "NOT_FOUND");
             return;
         }
-        Properties p = new Properties();
-        try (Reader r = Files.newBufferedReader(meta)) {
-            p.load(r);
-        }
+        Properties p = readMeta(meta);
         // checksum-ul de la incarcare: daca fisierul s-a stricat pe disc, clientul observa diferenta
         Protocol.writeHeader(out, "FILE " + Files.size(file) + " " + p.getProperty("checksum"));
         try (InputStream data = Files.newInputStream(file)) {

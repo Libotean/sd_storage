@@ -21,15 +21,17 @@ class Election {
     private final String selfId;
     private final Discovery discovery;
     private final Consumer<String> log;
+    private final Runnable roleTaken; // apelat inainte ca acest nod sa preia rolul de coordonator
     private final ExecutorService pool = Executors.newCachedThreadPool();
     private final AtomicBoolean electing = new AtomicBoolean(false); // alegere in desfasurare la acest nod
     private final Object lock = new Object(); // pentru asteptarea mesajului COORDINATOR
     private volatile String leader; // null = necunoscut
 
-    Election(String selfId, Discovery discovery, Consumer<String> log) {
+    Election(String selfId, Discovery discovery, Consumer<String> log, Runnable roleTaken) {
         this.selfId = selfId;
         this.discovery = discovery;
         this.log = log;
+        this.roleTaken = roleTaken;
     }
 
     String leader() {
@@ -74,6 +76,8 @@ class Election {
     }
 
     private void becomeCoordinator() {
+        // o alegere castigata de coordonatorul in functie nu schimba rolul, deci tabela lui ramane valabila
+        if (!isLeader()) roleTaken.run();
         setLeader(selfId);
         log.accept("*** SUNT COORDONATOR ***");
         for (Discovery.Member m : discovery.members().values()) {
@@ -109,6 +113,7 @@ class Election {
         if (current == null || compare(from, current) > 0) {
             onCoordinator(from);
         } else if (isLeader()) {
+            leader = null; // celalalt a putut modifica fisierele, deci rolul se preia din nou
             startElection(from + " se declara si el coordonator");
         }
     }
