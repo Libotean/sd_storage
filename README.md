@@ -19,6 +19,21 @@ Din directorul proiectului:
 
 Clasele compilate ajung in target/classes.
 
+## Teste
+
+Testele JUnit ruleaza la fiecare mvn -q package; daca unul esueaza, compilarea se opreste. Separat:
+
+    mvn test
+
+- ProtocolTest: antetul cu spatii in nume, citirea exacta a octetilor si checksum-ul, conexiunea intrerupta.
+- FileTableTest: nume ocupat, COMMIT, ABORT, refacerea tabelei din copiile raportate, fisier sters.
+
+Testul de integritate (RNF-01), cu nodurile pornite:
+
+    bash scripts/test-integritate.sh
+
+Incarca 20 de fisiere aleatoare, le descarca, compara sumele SHA-256, apoi le sterge din sistem.
+
 ## Pornire
 
 Toate cele trei noduri, cu o singura comanda (pe Windows, din Git Bash):
