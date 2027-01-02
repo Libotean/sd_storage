@@ -25,8 +25,8 @@ import java.util.HexFormat;
  */
 public class Protocol {
     public static final long MAX_SIZE = 1024L * 1024 * 1024; // 1 GB (cerinte.md)
-    public static final int TIMEOUT_MS = 3000;           // conectare si raspunsuri scurte
-    public static final int TRANSFER_TIMEOUT_MS = 10000; // si pentru cererile care asteapta un al treilea proces
+    public static final int TIMEOUT_MS = Config.number("raspuns.ms");           // conectare si raspunsuri scurte
+    public static final int TRANSFER_TIMEOUT_MS = Config.number("transfer.ms"); // si pentru cererile care asteapta un al treilea proces
 
     // readTimeoutMs este timpul maxim de asteptare la o citire, nu durata intregului transfer
     public static Socket connect(String host, int port, int readTimeoutMs) throws IOException {

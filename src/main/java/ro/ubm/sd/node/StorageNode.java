@@ -1,5 +1,6 @@
 package ro.ubm.sd.node;
 
+import ro.ubm.sd.common.Config;
 import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Protocol;
 
@@ -9,6 +10,7 @@ import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.PrintWriter;
 import java.io.Reader;
 import java.io.Writer;
 import java.net.BindException;
@@ -39,6 +41,7 @@ public class StorageNode {
     private static final DateTimeFormatter TIME = DateTimeFormatter.ofPattern("HH:mm:ss.SSS");
     private static String id;
     private static int port = -1;
+    private static PrintWriter journal; // jurnalul nodului: <log.dir>/<id>.log
     private static Discovery discovery;
     private static Election election;
     // folosite doar de coordonator
@@ -46,8 +49,8 @@ public class StorageNode {
     private static final AtomicInteger next = new AtomicInteger(); // contorul round-robin
     private static final AtomicInteger term = new AtomicInteger(); // de cate ori a preluat nodul rolul de coordonator
     private static volatile int rebuiltTerm = 0; // egal cu term cand tabela de fisiere este refacuta
-    private static final int REBUILD_WAIT_MS = 2500; // mai mic decat Protocol.TIMEOUT_MS, ca raspunsul sa ajunga la timp
-    private static final long REREAD_MS = 30_000; // o copie in plus aparuta pe un nod pornit este gasita in acest timp
+    private static final int REBUILD_WAIT_MS = Config.number("refacere.ms"); // mai mic decat Protocol.TIMEOUT_MS, ca raspunsul sa ajunga la timp
+    private static final long REREAD_MS = Config.number("recitire.ms"); // o copie in plus aparuta pe un nod pornit este gasita in acest timp
     private static final String REMOVED_FILE = "sterse.txt"; // ID-urile fisierelor sterse, cate unul pe rand
 
     private record Copy(String node, UUID fileId) {}
@@ -73,6 +76,14 @@ public class StorageNode {
         if (!Discovery.validId(id)) usage("ID-ul trebuie sa fie n urmat de un numar, de exemplu n1");
         Path folder = Path.of(dir);
         Files.createDirectories(folder);
+
+        if (Discovery.SUSPECT_MS >= Discovery.FAIL_MS) Config.fail("suspect.ms trebuie sa fie mai mic decat cazut.ms");
+        if (REBUILD_WAIT_MS >= Protocol.TIMEOUT_MS) Config.fail("refacere.ms trebuie sa fie mai mic decat raspuns.ms");
+        Path logDir = Path.of(Config.text("log.dir"));
+        Files.createDirectories(logDir);
+        // true = fiecare linie este scrisa imediat pe disc, deci ramane si dupa oprirea brusca a nodului
+        journal = new PrintWriter(Files.newBufferedWriter(logDir.resolve(id + ".log"),
+                StandardOpenOption.CREATE, StandardOpenOption.APPEND), true);
 
         ExecutorService pool = Executors.newCachedThreadPool();
         try (ServerSocket server = new ServerSocket(port)) {
@@ -625,8 +636,11 @@ public class StorageNode {
         log("trimis " + p.getProperty("nume"));
     }
 
-    private static void log(String msg) {
-        System.out.printf("%s [%s] %s%n", LocalTime.now().format(TIME), id, msg);
+    // synchronized: liniile raman in ordinea orei, desi sunt scrise de mai multe fire
+    private static synchronized void log(String msg) {
+        String line = String.format("%s [%s] %s", LocalTime.now().format(TIME), id, msg);
+        System.out.println(line);
+        journal.println(line);
     }
 
     private static void usage(String eroare){

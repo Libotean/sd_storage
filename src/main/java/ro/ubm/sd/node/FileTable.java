@@ -1,5 +1,7 @@
 package ro.ubm.sd.node;
 
+import ro.ubm.sd.common.Config;
+
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
@@ -17,7 +19,7 @@ import java.util.UUID;
  */
 class FileTable {
     // dupa acest timp, un nume rezervat de o incarcare esuata poate fi folosit din nou
-    private static final long RESERVE_MS = 60_000;
+    private static final long RESERVE_MS = Config.number("rezervare.ms");
 
     // checksum si nodes sunt null pana la COMMIT
     record Entry(UUID id, String name, long size, String checksum, List<String> nodes, long reservedAt) {

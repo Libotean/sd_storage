@@ -1,5 +1,6 @@
 package ro.ubm.sd.client;
 
+import ro.ubm.sd.common.Config;
 import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Protocol;
 
@@ -25,7 +26,7 @@ import java.util.regex.Pattern;
 public class Client {
     private static final int PUT_ATTEMPTS = 3;
 
-    private static final int COORDINATOR_WAIT_MS = 6000; // acopera o realegere, care dureaza cel mult 4,6 s
+    private static final int COORDINATOR_WAIT_MS = Config.number("client.coordonator.ms");
     private static final Pattern WORD = Pattern.compile("(?:\"[^\"]*\"|[^\\s\"])+");
     private static final String HELP = """
             Comenzi:

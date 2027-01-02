@@ -1,5 +1,6 @@
 package ro.ubm.sd.node;
 
+import ro.ubm.sd.common.Config;
 import ro.ubm.sd.common.Discovery;
 import ro.ubm.sd.common.Protocol;
 
@@ -15,8 +16,8 @@ import java.util.function.Consumer;
  * COORDINATOR se trimite de castigator nodurilor cu ID mai mic, iar raspunsul lor este ACK.
  */
 class Election {
-    private static final int ANSWER_MS = 500; // un nod care nu raspunde in acest timp este considerat cazut
-    private static final int WAIT_MS = 2000;  // asteptarea mesajului COORDINATOR dupa ce s-a primit OK
+    private static final int ANSWER_MS = Config.number("alegere.raspuns.ms"); // un nod care nu raspunde in acest timp este considerat cazut
+    private static final int WAIT_MS = Config.number("alegere.coordonator.ms");  // asteptarea mesajului COORDINATOR dupa ce s-a primit OK
 
     private final String selfId;
     private final Discovery discovery;

@@ -21,7 +21,11 @@ Clasele compilate ajung in target/classes.
 
 ## Pornire
 
-Fiecare proces ruleaza in terminalul lui. Nodurile (cate un terminal pentru fiecare):
+Toate cele trei noduri, cu o singura comanda (pe Windows, din Git Bash):
+
+    bash scripts/start-local.sh
+
+Ctrl+C le opreste pe toate. Nodurile se pot porni si separat, cate un terminal pentru fiecare:
 
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n1 --port 7001 --dir data/n1
     java -cp target/classes ro.ubm.sd.node.StorageNode --id n2 --port 7002 --dir data/n2
@@ -149,6 +153,19 @@ acelasi procesor. Scalarea trebuie masurata cu nodurile pe calculatoare diferite
 In retea, fiecare calculator porneste un nod cu ID propriu, iar testul se ruleaza de pe un calculator
 fara nod. Calculatoarele trebuie sa fie in aceeasi retea locala, cu multicast permis, iar in firewall
 trebuie deschise portul 4446/UDP si portul TCP al fiecarui nod.
+
+### Configurare
+
+Grupul multicast, portul lui, timpii si directorul jurnalelor sunt in sd.properties, cu explicatii pentru
+fiecare. Nodurile si clientul citesc fisierul la pornire, din directorul curent, deci comenzile se dau din
+directorul proiectului. O modificare nu cere recompilare, doar repornirea proceselor. Fisierul trebuie sa
+fie acelasi pe toate calculatoarele. Daca lipseste o setare, procesul se opreste cu eroare. Timpii din
+acest document sunt cei din sd.properties.
+
+### Jurnale
+
+Fiecare nod scrie aceleasi mesaje pe ecran si in logs/ID.log, de exemplu logs/n1.log. Fiecare linie incepe cu
+ora la milisecunda si cu ID-ul nodului. La repornire, liniile noi se adauga la sfarsitul fisierului.
 
 ### Argumente
 

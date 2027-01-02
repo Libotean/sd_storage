@@ -13,18 +13,18 @@ import java.util.function.Consumer;
 
 /**
  * Descoperirea nodurilor prin UDP multicast. Un nod trimite grupului HELLO;<id>;<port TCP>;<nr>;<rol>
- * la fiecare secunda; oricine e in grup (nod sau client) tine o tabela cu nodurile auzite.
+ * la fiecare INTERVAL_MS; oricine e in grup (nod sau client) tine o tabela cu nodurile auzite.
  * HELLO este si heartbeat: un nod care tace prea mult devine SUSPECT, apoi CAZUT.
  * nr creste cu fiecare mesaj si reincepe de la 1 cand procesul este repornit.
  * rol este COORDONATOR sau NOD; asa afla clientul cine este coordonatorul.
  */
 public class Discovery {
-    public static final String GROUP = "239.255.0.1"; // adresa grupului multicast, aceeasi pentru toate nodurile
-    public static final int PORT = 4446;
-    public static final long INTERVAL_MS = 1000;
-    public static final long SUSPECT_MS = 2000;
-    public static final long FAIL_MS = 4000; // un nod cazut trebuie detectat in cel mult 5 s (cerinte.md)
-    private static final long CHECK_MS = 100;
+    public static final String GROUP = Config.text("multicast.group"); // adresa grupului multicast, aceeasi pentru toate nodurile
+    public static final int PORT = Config.number("multicast.port");
+    public static final long INTERVAL_MS = Config.number("hello.ms");
+    public static final long SUSPECT_MS = Config.number("suspect.ms");
+    public static final long FAIL_MS = Config.number("cazut.ms"); // un nod cazut trebuie detectat in cel mult 5 s (cerinte.md)
+    private static final long CHECK_MS = Config.number("verificare.ms");
 
     public enum State { ACTIV, SUSPECT, CAZUT }
 
@@ -69,7 +69,7 @@ public class Discovery {
         return Integer.parseInt(id.substring(1));
     }
 
-    // asculta 2 s daca alt nod foloseste deja ID-ul; se apeleaza inainte de announce(), cand nodul nu trimite inca HELLO
+    // asculta doua intervale HELLO daca alt nod foloseste deja ID-ul; se apeleaza inainte de announce(), cand nodul nu trimite inca HELLO
     public boolean idInUse() throws InterruptedException {
         Thread.sleep(2 * INTERVAL_MS);
         return selfHeard;
@@ -84,7 +84,7 @@ public class Discovery {
                 try {
                     socket.send(new DatagramPacket(data, data.length, group));
                 } catch (IOException e) {
-                    System.err.println("anunt HELLO esuat: " + e.getMessage());
+                    log.accept("anunt HELLO esuat: " + e.getMessage());
                 }
                 try {
                     Thread.sleep(INTERVAL_MS);
@@ -164,7 +164,9 @@ public class Discovery {
             } catch (NumberFormatException e) {
                 // port sau nr invalid: mesajul este ignorat
             } catch (IOException e) {
-                System.err.println("ascultarea grupului s-a oprit: " + e.getMessage());
+                String msg = "ascultarea grupului s-a oprit: " + e.getMessage();
+                if (selfId == null) System.err.println(msg); // clientul nu are jurnal
+                else log.accept(msg);
                 return;
             }
         }
